@@ -47,7 +47,7 @@ function RenderItem(item: Child) {
     return (
         <View style={styles.metadata}>
             {(item.coverArt || item.id) ? <Image
-                source={{ uri: cover.generateUrl(item.coverArt || item.id, { size: 128 }), cacheKey: `${item.coverArt || item.id}-128x128` }}
+                source={{ ...cover.generateSource(item.coverArt || item.id, { size: 128 }), cacheKey: `${item.coverArt || item.id}-128x128` }}
                 style={styles.image}
                 cachePolicy="disk"
             /> : <View style={styles.image} />}

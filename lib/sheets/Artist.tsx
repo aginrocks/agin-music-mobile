@@ -50,7 +50,7 @@ function ArtistSheet({ sheetId, payload }: SheetProps<'artist'>) {
             isModal={Platform.OS == 'android' ? false : true}
         >
             <SheetTrackHeader
-                cover={{ uri: cover.generateUrl(payload?.data?.coverArt ?? data?.coverArt ?? '', { size: 128 }) }}
+                cover={cover.generateSource(payload?.data?.coverArt ?? data?.coverArt ?? '', { size: 128 })}
                 coverCacheKey={`${payload?.data?.coverArt ?? data?.coverArt}-128x128`}
                 title={payload?.data?.name ?? data?.name}
                 artist={data ? `${data.albumCount} ${data.albumCount === 1 ? 'album' : 'albums'}` : 'Artist'}

@@ -16,6 +16,7 @@ function AddToPlaylistSheet({ sheetId, payload }: SheetProps<'addToPlaylist'>) {
     const insets = useSafeAreaInsets();
     const cache = useMemoryCache();
     const cover = useCoverBuilder();
+    const withCoverHeaders = cover.withHeaders;
     const api = useApi();
 
     const [filter, setFilter] = useState('');
@@ -65,7 +66,7 @@ function AddToPlaylistSheet({ sheetId, payload }: SheetProps<'addToPlaylist'>) {
         const addedCount = payload?.idList.length ?? 0;
 
         await showToast({
-            cover: { uri: item.coverUri, cacheKey: item.coverCacheKey },
+            cover: withCoverHeaders({ uri: item.coverUri, cacheKey: item.coverCacheKey }),
             title: item.title,
             subtitle: `Added ${addedCount} song${addedCount > 1 ? 's' : ''}`,
             reverse: true,
@@ -79,7 +80,7 @@ function AddToPlaylistSheet({ sheetId, payload }: SheetProps<'addToPlaylist'>) {
                 playlistId: item.id,
             }
         });
-    }, [payload?.idList, sheetId, api]);
+    }, [payload?.idList, sheetId, api, withCoverHeaders]);
 
     const styles = useMemo(() => StyleSheet.create({
         container: {

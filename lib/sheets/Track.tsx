@@ -45,7 +45,7 @@ function TrackSheet({ sheetId, payload }: SheetProps<'track'>) {
             isModal={Platform.OS == 'android' ? false : true}
         >
             <SheetTrackHeader
-                cover={{ uri: cover.generateUrl(data?.coverArt ?? '', { size: 128 }) }}
+                cover={cover.generateSource(data?.coverArt ?? '', { size: 128 })}
                 coverCacheKey={`${data?.coverArt}-128x128`}
                 title={data?.title}
                 artist={data?.artist}
@@ -58,7 +58,7 @@ function TrackSheet({ sheetId, payload }: SheetProps<'track'>) {
                     await showToast({
                         title: 'Playing Next',
                         subtitle: data?.title,
-                        cover: { uri: cover.generateUrl(data?.coverArt ?? '', { size: 128 }), cacheKey: `${data?.coverArt}-128x128` },
+                        cover: { ...cover.generateSource(data?.coverArt ?? '', { size: 128 }), cacheKey: `${data?.coverArt}-128x128` },
                     });
                     SheetManager.hide(sheetId);
                 }}
@@ -71,7 +71,7 @@ function TrackSheet({ sheetId, payload }: SheetProps<'track'>) {
                     await showToast({
                         title: 'Added to Queue',
                         subtitle: data?.title,
-                        cover: { uri: cover.generateUrl(data?.coverArt ?? '', { size: 128 }), cacheKey: `${data?.coverArt}-128x128` },
+                        cover: { ...cover.generateSource(data?.coverArt ?? '', { size: 128 }), cacheKey: `${data?.coverArt}-128x128` },
                     });
                     SheetManager.hide(sheetId);
                 }}
@@ -168,7 +168,7 @@ function TrackSheet({ sheetId, payload }: SheetProps<'track'>) {
                     await showToast({
                         title: 'Removed from Playlist',
                         subtitle: data?.title,
-                        cover: { uri: cover.generateUrl(data?.coverArt ?? '', { size: 128 }), cacheKey: `${data?.coverArt}-128x128` },
+                        cover: { ...cover.generateSource(data?.coverArt ?? '', { size: 128 }), cacheKey: `${data?.coverArt}-128x128` },
                     });
                 }}
             />}

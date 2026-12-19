@@ -1,14 +1,14 @@
 import { useMemo } from 'react';
 import { useServer } from './useServer';
-import axios from 'axios';
 import { useSubsonicParams } from './useSubsonicParams';
+import { createServerHttpClient } from '@lib/util';
 
 export function useApi() {
     const { server } = useServer();
     const params = useSubsonicParams();
 
     const api = useMemo(() => {
-        return params != null ? axios.create({
+        return params != null ? createServerHttpClient(server.customHeaders, {
             baseURL: `${server.url}/rest/`,
             params,
         }) : null

@@ -1,8 +1,102 @@
+diff --git a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/HybridTrackPlayer.kt b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/HybridTrackPlayer.kt
+index f4d288d..e901dbe 100644
+--- a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/HybridTrackPlayer.kt
++++ b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/HybridTrackPlayer.kt
+@@ -4,6 +4,7 @@ import androidx.annotation.Keep
+ import com.facebook.proguard.annotations.DoNotStrip
+ import com.margelo.nitro.NitroModules
+ import com.margelo.nitro.core.Promise
++import com.margelo.nitro.nitroplayer.core.NitroPlayerHttpHeaders
+ import com.margelo.nitro.nitroplayer.core.TrackPlayerCore
+ 
+ @DoNotStrip
+@@ -165,6 +166,12 @@ class HybridTrackPlayer : HybridTrackPlayerSpec() {
+             core.getPlayBackSpeed()
+         }
+ 
++    @DoNotStrip
++    @Keep
++    override fun setRequestHeaders(headers: Map<String, String>) {
++        NitroPlayerHttpHeaders.set(headers)
++    }
++
+     override fun onTracksNeedUpdate(callback: (tracks: Array<TrackItem>, lookahead: Double) -> Unit) {
+         core.addOnTracksNeedUpdateListener { tracks, lookahead ->
+             callback(tracks.toTypedArray(), lookahead.toDouble())
+diff --git a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/core/NitroPlayerHttpHeaders.kt b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/core/NitroPlayerHttpHeaders.kt
+new file mode 100644
+index 0000000..a871bb1
+--- /dev/null
++++ b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/core/NitroPlayerHttpHeaders.kt
+@@ -0,0 +1,45 @@
++package com.margelo.nitro.nitroplayer.core
++
++import android.content.Context
++import androidx.annotation.OptIn
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.datasource.DataSource
++import androidx.media3.datasource.DefaultDataSource
++import androidx.media3.datasource.DefaultHttpDataSource
++import java.net.URLConnection
++
++/**
++ * Process-wide HTTP headers attached to every network request made by the player
++ * (streaming, preloading, downloads and artwork).
++ *
++ * Headers are held in memory only and are never persisted or logged.
++ */
++@OptIn(UnstableApi::class)
++object NitroPlayerHttpHeaders {
++    @Volatile
++    private var headers: Map<String, String> = emptyMap()
++
++    /**
++     * Shared HTTP data source factory. Data sources created from it read the
++     * current headers at open time, so updates apply to subsequent requests.
++     */
++    val httpDataSourceFactory: DefaultHttpDataSource.Factory = DefaultHttpDataSource.Factory()
++
++    fun set(newHeaders: Map<String, String>) {
++        val copy = newHeaders.toMap()
++        synchronized(this) {
++            headers = copy
++            httpDataSourceFactory.setDefaultRequestProperties(copy)
++        }
++    }
++
++    fun get(): Map<String, String> = headers
++
++    fun applyTo(connection: URLConnection) {
++        for ((name, value) in headers) {
++            connection.setRequestProperty(name, value)
++        }
++    }
++
++    fun dataSourceFactory(context: Context): DataSource.Factory = DefaultDataSource.Factory(context, httpDataSourceFactory)
++}
 diff --git a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/core/TrackPlayerCore.kt b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/core/TrackPlayerCore.kt
-index 6132a34..1a650d5 100644
+index 6132a34..c3254ac 100644
 --- a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/core/TrackPlayerCore.kt
 +++ b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/core/TrackPlayerCore.kt
-@@ -443,6 +443,29 @@ class TrackPlayerCore private constructor(
+@@ -11,6 +11,7 @@ import androidx.media3.common.MediaMetadata
+ import androidx.media3.common.Player
+ import androidx.media3.exoplayer.DefaultLoadControl
+ import androidx.media3.exoplayer.ExoPlayer
++import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+ import com.margelo.nitro.core.NullType
+ import com.margelo.nitro.nitroplayer.CurrentPlayingType
+ import com.margelo.nitro.nitroplayer.NitroPlayerPackage
+@@ -146,6 +147,9 @@ class TrackPlayerCore private constructor(
+                     ExoPlayer
+                         .Builder(context)
+                         .setLoadControl(loadControl)
++                        .setMediaSourceFactory(
++                            DefaultMediaSourceFactory(NitroPlayerHttpHeaders.dataSourceFactory(context)),
++                        )
+                         .setAudioAttributes(audioAttributes, true) // handleAudioFocus = true for gapless
+                         .setHandleAudioBecomingNoisy(true) // Pause when headphones disconnected
+                         .setPauseAtEndOfMediaItems(false) // Don't pause between items - key for gapless!
+@@ -443,6 +447,29 @@ class TrackPlayerCore private constructor(
          }
      }
  
@@ -33,10 +127,18 @@ index 6132a34..1a650d5 100644
       * Get current playlist ID
       */
 diff --git a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/download/DownloadWorker.kt b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/download/DownloadWorker.kt
-index 1ba2da2..3735b11 100644
+index 1ba2da2..88d1e16 100644
 --- a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/download/DownloadWorker.kt
 +++ b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/download/DownloadWorker.kt
-@@ -61,6 +61,11 @@ class DownloadWorker(
+@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
+ import java.io.BufferedInputStream
+ import java.io.File
+ import java.io.FileOutputStream
++import com.margelo.nitro.nitroplayer.core.NitroPlayerHttpHeaders
+ import java.net.HttpURLConnection
+ import java.net.URL
+ 
+@@ -61,6 +62,11 @@ class DownloadWorker(
                  // Perform download
                  val localPath = downloadFile(downloadId, trackId, urlString, storageLocation)
  
@@ -48,7 +150,7 @@ index 1ba2da2..3735b11 100644
                  if (localPath != null) {
                      downloadManager.onComplete(downloadId, trackId, localPath)
                      Result.success()
-@@ -76,6 +81,11 @@ class DownloadWorker(
+@@ -76,6 +82,11 @@ class DownloadWorker(
                      Result.retry()
                  }
              } catch (e: Exception) {
@@ -60,7 +162,15 @@ index 1ba2da2..3735b11 100644
                  val errorReason =
                      when {
                          e.message?.contains("network", ignoreCase = true) == true -> DownloadErrorReason.NETWORK_ERROR
-@@ -163,6 +173,11 @@ class DownloadWorker(
+@@ -117,6 +128,7 @@ class DownloadWorker(
+                 connection = url.openConnection() as HttpURLConnection
+                 connection.connectTimeout = 30000
+                 connection.readTimeout = 30000
++                NitroPlayerHttpHeaders.applyTo(connection)
+                 connection.connect()
+ 
+                 val responseCode = connection.responseCode
+@@ -163,6 +175,11 @@ class DownloadWorker(
                  var lastProgressUpdate = System.currentTimeMillis()
  
                  while (inputStream.read(buffer).also { bytesRead = it } != -1) {
@@ -72,6 +182,73 @@ index 1ba2da2..3735b11 100644
                      outputStream.write(buffer, 0, bytesRead)
                      bytesDownloaded += bytesRead
  
+diff --git a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/media/MediaSessionManager.kt b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/media/MediaSessionManager.kt
+index f6cbb4e..a99595b 100644
+--- a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/media/MediaSessionManager.kt
++++ b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/media/MediaSessionManager.kt
+@@ -11,11 +11,16 @@ import android.graphics.BitmapFactory
+ import android.net.Uri
+ import android.os.Build
+ import android.util.Log
++import androidx.annotation.OptIn
+ import androidx.core.app.NotificationCompat
+ import androidx.media3.common.MediaItem
+ import androidx.media3.common.MediaMetadata
+ import androidx.media3.common.Player
++import androidx.media3.common.util.BitmapLoader
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.datasource.DataSourceBitmapLoader
+ import androidx.media3.exoplayer.ExoPlayer
++import androidx.media3.session.CacheBitmapLoader
+ import androidx.media3.session.MediaSession
+ import androidx.media3.session.MediaSessionService
+ import androidx.media3.session.SessionCommand
+@@ -23,6 +28,7 @@ import androidx.media3.session.SessionResult
+ import com.google.common.util.concurrent.Futures
+ import com.google.common.util.concurrent.ListenableFuture
+ import com.margelo.nitro.nitroplayer.TrackItem
++import com.margelo.nitro.nitroplayer.core.NitroPlayerHttpHeaders
+ import com.margelo.nitro.nitroplayer.core.NitroPlayerLogger
+ import com.margelo.nitro.nitroplayer.core.TrackPlayerCore
+ import com.margelo.nitro.nitroplayer.media.NitroPlayerMediaBrowserService
+@@ -87,11 +93,25 @@ class MediaSessionManager(
+         }
+     }
+ 
++    /**
++     * Bitmap loader for session artwork (notification, lock screen, Bluetooth)
++     * that sends the configured HTTP headers.
++     */
++    @OptIn(UnstableApi::class)
++    private fun createBitmapLoader(): BitmapLoader =
++        CacheBitmapLoader(
++            DataSourceBitmapLoader
++                .Builder(context)
++                .setDataSourceFactory(NitroPlayerHttpHeaders.dataSourceFactory(context))
++                .build(),
++        )
++
+     private fun setupMediaSession() {
+         try {
+             mediaSession =
+                 MediaSession
+                     .Builder(context, player)
++                    .setBitmapLoader(createBitmapLoader())
+                     .setCallback(
+                         object : MediaSession.Callback {
+                             override fun onConnect(
+@@ -288,8 +308,9 @@ class MediaSessionManager(
+         return try {
+             val bitmap =
+                 withContext(Dispatchers.IO) {
+-                    val url = URL(artworkUrl)
+-                    BitmapFactory.decodeStream(url.openConnection().getInputStream())
++                    val connection = URL(artworkUrl).openConnection()
++                    NitroPlayerHttpHeaders.applyTo(connection)
++                    connection.getInputStream().use { BitmapFactory.decodeStream(it) }
+                 }
+             // Cache the bitmap
+             if (bitmap != null) {
 diff --git a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/playlist/PlaylistManager.kt b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/playlist/PlaylistManager.kt
 index ebc150e..7598a1d 100644
 --- a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/playlist/PlaylistManager.kt
@@ -85,8 +262,75 @@ index ebc150e..7598a1d 100644
          }
  
          return true
+diff --git a/node_modules/react-native-nitro-player/ios/HybridTrackPlayer.swift b/node_modules/react-native-nitro-player/ios/HybridTrackPlayer.swift
+index 27fa456..b9dec2f 100644
+--- a/node_modules/react-native-nitro-player/ios/HybridTrackPlayer.swift
++++ b/node_modules/react-native-nitro-player/ios/HybridTrackPlayer.swift
+@@ -192,4 +192,8 @@ final class HybridTrackPlayer: HybridTrackPlayerSpec {
+     }
+     
+   }
++
++  func setRequestHeaders(headers: Dictionary<String, String>) throws {
++    NitroPlayerHttpHeaders.shared.set(headers)
++  }
+ }
+diff --git a/node_modules/react-native-nitro-player/ios/core/NitroPlayerHttpHeaders.swift b/node_modules/react-native-nitro-player/ios/core/NitroPlayerHttpHeaders.swift
+new file mode 100644
+index 0000000..c774897
+--- /dev/null
++++ b/node_modules/react-native-nitro-player/ios/core/NitroPlayerHttpHeaders.swift
+@@ -0,0 +1,48 @@
++import AVFoundation
++import Foundation
++
++/// Process-wide HTTP headers attached to every network request made by the player
++/// (streaming, preloading, downloads and artwork).
++///
++/// Headers are held in memory only and are never persisted or logged.
++final class NitroPlayerHttpHeaders {
++  static let shared = NitroPlayerHttpHeaders()
++
++  /// AVURLAsset option key for custom HTTP header fields.
++  private static let assetHeaderFieldsKey = "AVURLAssetHTTPHeaderFieldsKey"
++
++  private let lock = NSLock()
++  private var headers: [String: String] = [:]
++
++  private init() {}
++
++  func set(_ newHeaders: [String: String]) {
++    lock.lock()
++    headers = newHeaders
++    lock.unlock()
++  }
++
++  func get() -> [String: String] {
++    lock.lock()
++    defer { lock.unlock() }
++    return headers
++  }
++
++  /// Creates an asset for the given URL, attaching headers for remote URLs.
++  func makeAsset(url: URL) -> AVURLAsset {
++    let current = get()
++    if url.isFileURL || current.isEmpty {
++      return AVURLAsset(url: url)
++    }
++    return AVURLAsset(url: url, options: [NitroPlayerHttpHeaders.assetHeaderFieldsKey: current])
++  }
++
++  /// Creates a request for the given URL with headers applied.
++  func makeRequest(url: URL) -> URLRequest {
++    var request = URLRequest(url: url)
++    for (name, value) in get() {
++      request.setValue(value, forHTTPHeaderField: name)
++    }
++    return request
++  }
++}
 diff --git a/node_modules/react-native-nitro-player/ios/core/TrackPlayerCore.swift b/node_modules/react-native-nitro-player/ios/core/TrackPlayerCore.swift
-index de18c45..0911a56 100644
+index de18c45..f31e37c 100644
 --- a/node_modules/react-native-nitro-player/ios/core/TrackPlayerCore.swift
 +++ b/node_modules/react-native-nitro-player/ios/core/TrackPlayerCore.swift
 @@ -638,6 +638,29 @@ class TrackPlayerCore: NSObject {
@@ -119,6 +363,55 @@ index de18c45..0911a56 100644
    // MARK: - Public Methods
  
    func getCurrentPlaylistId() -> String? {
+@@ -720,7 +743,7 @@ class TrackPlayerCore: NSObject {
+       // AVQueuePlayer's internal audio buffer pre-roll, not timing metadata.
+       // Precise timing only helps with accurate VBR duration display, at the cost of
+       // deep file scanning that delays readyToPlay.
+-      asset = AVURLAsset(url: url)
++      asset = NitroPlayerHttpHeaders.shared.makeAsset(url: url)
+     }
+ 
+     let item = AVPlayerItem(asset: asset)
+@@ -784,7 +807,7 @@ class TrackPlayerCore: NSObject {
+ 
+         guard let url = URL(string: track.url) else { continue }
+ 
+-        let asset = AVURLAsset(url: url)
++        let asset = NitroPlayerHttpHeaders.shared.makeAsset(url: url)
+ 
+         // Preload essential keys for gapless playback
+         asset.loadValuesAsynchronously(forKeys: Constants.preloadAssetKeys) { [weak self] in
+diff --git a/node_modules/react-native-nitro-player/ios/download/DownloadManagerCore.swift b/node_modules/react-native-nitro-player/ios/download/DownloadManagerCore.swift
+index 3f0b124..ce824ef 100644
+--- a/node_modules/react-native-nitro-player/ios/download/DownloadManagerCore.swift
++++ b/node_modules/react-native-nitro-player/ios/download/DownloadManagerCore.swift
+@@ -130,7 +130,7 @@ final class DownloadManagerCore: NSObject {
+         return
+       }
+ 
+-      let task = self.backgroundSession.downloadTask(with: url)
++      let task = self.backgroundSession.downloadTask(with: NitroPlayerHttpHeaders.shared.makeRequest(url: url))
+       task.taskDescription = "\(downloadId)|\(track.id)"
+ 
+       self.activeTasks[downloadId] = task
+@@ -200,7 +200,7 @@ final class DownloadManagerCore: NSObject {
+       } else if let track = self.trackMetadata[metadata.trackId],
+         let url = URL(string: track.url)
+       {
+-        task = self.backgroundSession.downloadTask(with: url)
++        task = self.backgroundSession.downloadTask(with: NitroPlayerHttpHeaders.shared.makeRequest(url: url))
+       } else {
+         return
+       }
+@@ -243,7 +243,7 @@ final class DownloadManagerCore: NSObject {
+         let url = URL(string: track.url)
+       else { return }
+ 
+-      let task = self.backgroundSession.downloadTask(with: url)
++      let task = self.backgroundSession.downloadTask(with: NitroPlayerHttpHeaders.shared.makeRequest(url: url))
+       task.taskDescription = "\(downloadId)|\(metadata.trackId)"
+ 
+       self.activeTasks[downloadId] = task
 diff --git a/node_modules/react-native-nitro-player/ios/equalizer/EqualizerCore.swift b/node_modules/react-native-nitro-player/ios/equalizer/EqualizerCore.swift
 index 4052438..24da73b 100644
 --- a/node_modules/react-native-nitro-player/ios/equalizer/EqualizerCore.swift
@@ -141,6 +434,19 @@ index 4052438..24da73b 100644
          NitroPlayerLogger.log("EqualizerCore", "❌ Failed to create audio processing tap, status: \(createStatus)")
          return
        }
+diff --git a/node_modules/react-native-nitro-player/ios/media/MediaSessionManager.swift b/node_modules/react-native-nitro-player/ios/media/MediaSessionManager.swift
+index 90cf818..011b7b0 100644
+--- a/node_modules/react-native-nitro-player/ios/media/MediaSessionManager.swift
++++ b/node_modules/react-native-nitro-player/ios/media/MediaSessionManager.swift
+@@ -295,7 +295,7 @@ class MediaSessionManager {
+       return
+     }
+ 
+-    URLSession.shared.dataTask(with: imageUrl) { [weak self] data, _, _ in
++    URLSession.shared.dataTask(with: NitroPlayerHttpHeaders.shared.makeRequest(url: imageUrl)) { [weak self] data, _, _ in
+       guard let data = data, let image = UIImage(data: data) else {
+         DispatchQueue.main.async { completion(nil) }
+         return
 diff --git a/node_modules/react-native-nitro-player/ios/playlist/PlaylistManager.swift b/node_modules/react-native-nitro-player/ios/playlist/PlaylistManager.swift
 index 7d5bb08..bcd02e1 100644
 --- a/node_modules/react-native-nitro-player/ios/playlist/PlaylistManager.swift
@@ -154,6 +460,231 @@ index 7d5bb08..bcd02e1 100644
      }
  
      return true
+diff --git a/node_modules/react-native-nitro-player/lib/specs/TrackPlayer.nitro.d.ts b/node_modules/react-native-nitro-player/lib/specs/TrackPlayer.nitro.d.ts
+index ce5df38..0bab77b 100644
+--- a/node_modules/react-native-nitro-player/lib/specs/TrackPlayer.nitro.d.ts
++++ b/node_modules/react-native-nitro-player/lib/specs/TrackPlayer.nitro.d.ts
+@@ -91,4 +91,12 @@ export interface TrackPlayer extends HybridObject<{
+      * @returns Promise resolving to playback speed
+      */
+     getPlaybackSpeed(): Promise<number>;
++    /**
++     * Set HTTP headers sent with every network request the player makes:
++     * streaming, preloading, downloads and media session artwork.
++     * Headers are kept in memory only (never persisted) and replace any
++     * previously set headers. Pass an empty object to clear them.
++     * @param headers Header name to value map
++     */
++    setRequestHeaders(headers: Record<string, string>): void;
+ }
+diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/android/c++/JHybridTrackPlayerSpec.cpp b/node_modules/react-native-nitro-player/nitrogen/generated/android/c++/JHybridTrackPlayerSpec.cpp
+index 1f300a8..1cca9eb 100644
+--- a/node_modules/react-native-nitro-player/nitrogen/generated/android/c++/JHybridTrackPlayerSpec.cpp
++++ b/node_modules/react-native-nitro-player/nitrogen/generated/android/c++/JHybridTrackPlayerSpec.cpp
+@@ -56,6 +56,7 @@ namespace margelo::nitro::nitroplayer { enum class Reason; }
+ #include "JFunc_void_double_double_std__optional_bool_.hpp"
+ #include "JFunc_void_bool.hpp"
+ #include "JFunc_void_std__vector_TrackItem__double.hpp"
++#include <unordered_map>
+ 
+ namespace margelo::nitro::nitroplayer {
+ 
+@@ -414,5 +415,15 @@ namespace margelo::nitro::nitroplayer {
+       return __promise;
+     }();
+   }
++  void JHybridTrackPlayerSpec::setRequestHeaders(const std::unordered_map<std::string, std::string>& headers) {
++    static const auto method = javaClassStatic()->getMethod<void(jni::alias_ref<jni::JMap<jni::JString, jni::JString>> /* headers */)>("setRequestHeaders");
++    method(_javaPart, [&]() -> jni::local_ref<jni::JMap<jni::JString, jni::JString>> {
++      auto __map = jni::JHashMap<jni::JString, jni::JString>::create(headers.size());
++      for (const auto& __entry : headers) {
++        __map->put(jni::make_jstring(__entry.first), jni::make_jstring(__entry.second));
++      }
++      return __map;
++    }());
++  }
+ 
+ } // namespace margelo::nitro::nitroplayer
+diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/android/c++/JHybridTrackPlayerSpec.hpp b/node_modules/react-native-nitro-player/nitrogen/generated/android/c++/JHybridTrackPlayerSpec.hpp
+index 9ae588f..0c9dbe4 100644
+--- a/node_modules/react-native-nitro-player/nitrogen/generated/android/c++/JHybridTrackPlayerSpec.hpp
++++ b/node_modules/react-native-nitro-player/nitrogen/generated/android/c++/JHybridTrackPlayerSpec.hpp
+@@ -83,6 +83,7 @@ namespace margelo::nitro::nitroplayer {
+     void onTracksNeedUpdate(const std::function<void(const std::vector<TrackItem>& /* tracks */, double /* lookahead */)>& callback) override;
+     std::shared_ptr<Promise<void>> setPlaybackSpeed(double speed) override;
+     std::shared_ptr<Promise<double>> getPlaybackSpeed() override;
++    void setRequestHeaders(const std::unordered_map<std::string, std::string>& headers) override;
+ 
+   private:
+     friend HybridBase;
+diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/android/kotlin/com/margelo/nitro/nitroplayer/HybridTrackPlayerSpec.kt b/node_modules/react-native-nitro-player/nitrogen/generated/android/kotlin/com/margelo/nitro/nitroplayer/HybridTrackPlayerSpec.kt
+index fcecbc8..56528a9 100644
+--- a/node_modules/react-native-nitro-player/nitrogen/generated/android/kotlin/com/margelo/nitro/nitroplayer/HybridTrackPlayerSpec.kt
++++ b/node_modules/react-native-nitro-player/nitrogen/generated/android/kotlin/com/margelo/nitro/nitroplayer/HybridTrackPlayerSpec.kt
+@@ -192,6 +192,10 @@ abstract class HybridTrackPlayerSpec: HybridObject() {
+   @Keep
+   abstract fun getPlaybackSpeed(): Promise<Double>
+ 
++  @DoNotStrip
++  @Keep
++  abstract fun setRequestHeaders(headers: Map<String, String>): Unit
++
+   private external fun initHybrid(): HybridData
+ 
+   companion object {
+diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/ios/NitroPlayer-Swift-Cxx-Bridge.hpp b/node_modules/react-native-nitro-player/nitrogen/generated/ios/NitroPlayer-Swift-Cxx-Bridge.hpp
+index 03c3ff3..c563bcf 100644
+--- a/node_modules/react-native-nitro-player/nitrogen/generated/ios/NitroPlayer-Swift-Cxx-Bridge.hpp
++++ b/node_modules/react-native-nitro-player/nitrogen/generated/ios/NitroPlayer-Swift-Cxx-Bridge.hpp
+@@ -122,6 +122,7 @@ namespace NitroPlayer { class HybridTrackPlayerSpec_cxx; }
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <unordered_map>
+ #include <variant>
+ #include <vector>
+ 
+@@ -1473,6 +1474,31 @@ namespace margelo::nitro::nitroplayer::bridge::swift {
+     return Func_void_std__vector_TrackItem__double_Wrapper(std::move(value));
+   }
+   
++  // pragma MARK: std::unordered_map<std::string, std::string>
++  /**
++   * Specialized version of `std::unordered_map<std::string, std::string>`.
++   */
++  using std__unordered_map_std__string__std__string_ = std::unordered_map<std::string, std::string>;
++  inline std::unordered_map<std::string, std::string> create_std__unordered_map_std__string__std__string_(size_t size) noexcept {
++    std::unordered_map<std::string, std::string> map;
++    map.reserve(size);
++    return map;
++  }
++  inline std::vector<std::string> get_std__unordered_map_std__string__std__string__keys(const std__unordered_map_std__string__std__string_& map) noexcept {
++    std::vector<std::string> keys;
++    keys.reserve(map.size());
++    for (const auto& entry : map) {
++      keys.push_back(entry.first);
++    }
++    return keys;
++  }
++  inline std::string get_std__unordered_map_std__string__std__string__value(const std__unordered_map_std__string__std__string_& map, const std::string& key) noexcept {
++    return map.find(key)->second;
++  }
++  inline void emplace_std__unordered_map_std__string__std__string_(std__unordered_map_std__string__std__string_& map, const std::string& key, const std::string& value) noexcept {
++    map.emplace(key, value);
++  }
++  
+   // pragma MARK: std::shared_ptr<HybridTrackPlayerSpec>
+   /**
+    * Specialized version of `std::shared_ptr<HybridTrackPlayerSpec>`.
+diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/ios/NitroPlayer-Swift-Cxx-Umbrella.hpp b/node_modules/react-native-nitro-player/nitrogen/generated/ios/NitroPlayer-Swift-Cxx-Umbrella.hpp
+index 33c8793..c303100 100644
+--- a/node_modules/react-native-nitro-player/nitrogen/generated/ios/NitroPlayer-Swift-Cxx-Umbrella.hpp
++++ b/node_modules/react-native-nitro-player/nitrogen/generated/ios/NitroPlayer-Swift-Cxx-Umbrella.hpp
+@@ -112,6 +112,7 @@ namespace margelo::nitro::nitroplayer { enum class TrackPlayerState; }
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <unordered_map>
+ #include <variant>
+ #include <vector>
+ 
+diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/ios/c++/HybridTrackPlayerSpecSwift.hpp b/node_modules/react-native-nitro-player/nitrogen/generated/ios/c++/HybridTrackPlayerSpecSwift.hpp
+index 7f37a45..718afc3 100644
+--- a/node_modules/react-native-nitro-player/nitrogen/generated/ios/c++/HybridTrackPlayerSpecSwift.hpp
++++ b/node_modules/react-native-nitro-player/nitrogen/generated/ios/c++/HybridTrackPlayerSpecSwift.hpp
+@@ -42,6 +42,7 @@ namespace margelo::nitro::nitroplayer { enum class Reason; }
+ #include "PlayerConfig.hpp"
+ #include "Reason.hpp"
+ #include <functional>
++#include <unordered_map>
+ 
+ #include "NitroPlayer-Swift-Cxx-Umbrella.hpp"
+ 
+@@ -295,6 +296,12 @@ namespace margelo::nitro::nitroplayer {
+       auto __value = std::move(__result.value());
+       return __value;
+     }
++    inline void setRequestHeaders(const std::unordered_map<std::string, std::string>& headers) override {
++      auto __result = _swiftPart.setRequestHeaders(headers);
++      if (__result.hasError()) [[unlikely]] {
++        std::rethrow_exception(__result.error());
++      }
++    }
+ 
+   private:
+     NitroPlayer::HybridTrackPlayerSpec_cxx _swiftPart;
+diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/ios/swift/HybridTrackPlayerSpec.swift b/node_modules/react-native-nitro-player/nitrogen/generated/ios/swift/HybridTrackPlayerSpec.swift
+index 0f64a4a..5d79658 100644
+--- a/node_modules/react-native-nitro-player/nitrogen/generated/ios/swift/HybridTrackPlayerSpec.swift
++++ b/node_modules/react-native-nitro-player/nitrogen/generated/ios/swift/HybridTrackPlayerSpec.swift
+@@ -43,6 +43,7 @@ public protocol HybridTrackPlayerSpec_protocol: HybridObject {
+   func onTracksNeedUpdate(callback: @escaping (_ tracks: [TrackItem], _ lookahead: Double) -> Void) throws -> Void
+   func setPlaybackSpeed(speed: Double) throws -> Promise<Void>
+   func getPlaybackSpeed() throws -> Promise<Double>
++  func setRequestHeaders(headers: Dictionary<String, String>) throws -> Void
+ }
+ 
+ public extension HybridTrackPlayerSpec_protocol {
+diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/ios/swift/HybridTrackPlayerSpec_cxx.swift b/node_modules/react-native-nitro-player/nitrogen/generated/ios/swift/HybridTrackPlayerSpec_cxx.swift
+index dfd4125..1c720ff 100644
+--- a/node_modules/react-native-nitro-player/nitrogen/generated/ios/swift/HybridTrackPlayerSpec_cxx.swift
++++ b/node_modules/react-native-nitro-player/nitrogen/generated/ios/swift/HybridTrackPlayerSpec_cxx.swift
+@@ -628,4 +628,23 @@ open class HybridTrackPlayerSpec_cxx {
+       return bridge.create_Result_std__shared_ptr_Promise_double___(__exceptionPtr)
+     }
+   }
++  
++  @inline(__always)
++  public final func setRequestHeaders(headers: bridge.std__unordered_map_std__string__std__string_) -> bridge.Result_void_ {
++    do {
++      try self.__implementation.setRequestHeaders(headers: { () -> Dictionary<String, String> in
++        var __dictionary = Dictionary<String, String>(minimumCapacity: headers.size())
++        let __keys = bridge.get_std__unordered_map_std__string__std__string__keys(headers)
++        for __key in __keys {
++          let __value = bridge.get_std__unordered_map_std__string__std__string__value(headers, __key)
++          __dictionary[String(__key)] = String(__value)
++        }
++        return __dictionary
++      }())
++      return bridge.create_Result_void_()
++    } catch (let __error) {
++      let __exceptionPtr = __error.toCpp()
++      return bridge.create_Result_void_(__exceptionPtr)
++    }
++  }
+ }
+diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/shared/c++/HybridTrackPlayerSpec.cpp b/node_modules/react-native-nitro-player/nitrogen/generated/shared/c++/HybridTrackPlayerSpec.cpp
+index 2b24229..bb2087d 100644
+--- a/node_modules/react-native-nitro-player/nitrogen/generated/shared/c++/HybridTrackPlayerSpec.cpp
++++ b/node_modules/react-native-nitro-player/nitrogen/generated/shared/c++/HybridTrackPlayerSpec.cpp
+@@ -43,6 +43,7 @@ namespace margelo::nitro::nitroplayer {
+       prototype.registerHybridMethod("onTracksNeedUpdate", &HybridTrackPlayerSpec::onTracksNeedUpdate);
+       prototype.registerHybridMethod("setPlaybackSpeed", &HybridTrackPlayerSpec::setPlaybackSpeed);
+       prototype.registerHybridMethod("getPlaybackSpeed", &HybridTrackPlayerSpec::getPlaybackSpeed);
++      prototype.registerHybridMethod("setRequestHeaders", &HybridTrackPlayerSpec::setRequestHeaders);
+     });
+   }
+ 
+diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/shared/c++/HybridTrackPlayerSpec.hpp b/node_modules/react-native-nitro-player/nitrogen/generated/shared/c++/HybridTrackPlayerSpec.hpp
+index 3b0bfaf..b79448d 100644
+--- a/node_modules/react-native-nitro-player/nitrogen/generated/shared/c++/HybridTrackPlayerSpec.hpp
++++ b/node_modules/react-native-nitro-player/nitrogen/generated/shared/c++/HybridTrackPlayerSpec.hpp
+@@ -37,6 +37,7 @@ namespace margelo::nitro::nitroplayer { enum class TrackPlayerState; }
+ #include "Reason.hpp"
+ #include <functional>
+ #include "TrackPlayerState.hpp"
++#include <unordered_map>
+ 
+ namespace margelo::nitro::nitroplayer {
+ 
+@@ -98,6 +99,7 @@ namespace margelo::nitro::nitroplayer {
+       virtual void onTracksNeedUpdate(const std::function<void(const std::vector<TrackItem>& /* tracks */, double /* lookahead */)>& callback) = 0;
+       virtual std::shared_ptr<Promise<void>> setPlaybackSpeed(double speed) = 0;
+       virtual std::shared_ptr<Promise<double>> getPlaybackSpeed() = 0;
++      virtual void setRequestHeaders(const std::unordered_map<std::string, std::string>& headers) = 0;
+ 
+     protected:
+       // Hybrid Setup
 diff --git a/node_modules/react-native-nitro-player/src/hooks/useDownloadedTracks.ts b/node_modules/react-native-nitro-player/src/hooks/useDownloadedTracks.ts
 index 5c7f61f..ccd9dc6 100644
 --- a/node_modules/react-native-nitro-player/src/hooks/useDownloadedTracks.ts
@@ -184,3 +715,21 @@ index 5c7f61f..ccd9dc6 100644
      }
    }, [refresh])
  
+diff --git a/node_modules/react-native-nitro-player/src/specs/TrackPlayer.nitro.ts b/node_modules/react-native-nitro-player/src/specs/TrackPlayer.nitro.ts
+index bcd612a..e227193 100644
+--- a/node_modules/react-native-nitro-player/src/specs/TrackPlayer.nitro.ts
++++ b/node_modules/react-native-nitro-player/src/specs/TrackPlayer.nitro.ts
+@@ -144,4 +144,13 @@ export interface TrackPlayer
+    * @returns Promise resolving to playback speed
+    */
+   getPlaybackSpeed(): Promise<number>
++
++  /**
++   * Set HTTP headers sent with every network request the player makes:
++   * streaming, preloading, downloads and media session artwork.
++   * Headers are kept in memory only (never persisted) and replace any
++   * previously set headers. Pass an empty object to clear them.
++   * @param headers Header name to value map
++   */
++  setRequestHeaders(headers: Record<string, string>): void
+ }

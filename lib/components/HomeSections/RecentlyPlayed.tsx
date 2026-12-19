@@ -75,7 +75,7 @@ export function RecentlyPlayed() {
                         style={{ flex: 1, borderRadius: 16, overflow: 'hidden' }}
                     >
                         <Cover
-                            source={{ uri: item.coverUri }}
+                            source={cover.withHeaders({ uri: item.coverUri })}
                             cacheKey={item.coverCacheKey}
                             radius={16}
                             withShadow={false}

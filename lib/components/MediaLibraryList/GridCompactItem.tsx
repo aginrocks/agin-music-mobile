@@ -1,6 +1,6 @@
 import { StyleSheet, View, ViewProps } from 'react-native';
 import { MediaLibItemProps, TMediaLibItem } from './Item';
-import { useColors } from '@lib/hooks';
+import { useColors, useCoverBuilder } from '@lib/hooks';
 import { useContext, useMemo } from 'react';
 import Title from '../Title';
 import Cover from '../Cover';
@@ -13,6 +13,7 @@ export default function GridCompactItem({ title, subtitle, coverUri, coverCacheK
     const size = useContext(LibSize);
 
     const colors = useColors();
+    const { withHeaders } = useCoverBuilder();
     const styles = useMemo(() => StyleSheet.create({
         item: {
             flex: 1 / 3,
@@ -40,7 +41,7 @@ export default function GridCompactItem({ title, subtitle, coverUri, coverCacheK
     return (
         <View style={styles.item}>
             <Cover
-                source={{ uri: coverUri }}
+                source={withHeaders({ uri: coverUri })}
                 cacheKey={coverCacheKey}
                 // size={50}
                 withShadow={false}

@@ -1,6 +1,6 @@
 import { StyleSheet, useWindowDimensions, View, ViewProps } from 'react-native';
 import { MediaLibItemProps, TMediaLibItem } from './Item';
-import { useColors } from '@lib/hooks';
+import { useColors, useCoverBuilder } from '@lib/hooks';
 import { useContext, useMemo } from 'react';
 import Title from '../Title';
 import Cover from '../Cover';
@@ -15,6 +15,7 @@ export default function GridItem({ title, subtitle, coverUri, coverCacheKey, rig
     const { width } = useWindowDimensions();
 
     const colors = useColors();
+    const { withHeaders } = useCoverBuilder();
     const styles = useMemo(() => StyleSheet.create({
         item: {
             overflow: 'hidden',
@@ -30,7 +31,7 @@ export default function GridItem({ title, subtitle, coverUri, coverCacheKey, rig
     return (
         <View style={[styles.item, layout == 'horizontal' && styles.horizontalItem]}>
             <Cover
-                source={{ uri: coverUri }}
+                source={withHeaders({ uri: coverUri })}
                 cacheKey={coverCacheKey}
                 withShadow={false}
             />
