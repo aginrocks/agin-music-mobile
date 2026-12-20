@@ -74,7 +74,7 @@ export const DownloadContext = createContext<DownloadContextType>(initial);
 const PROGRESS_FLUSH_MS = 500;
 
 export default function DownloadProvider({ children }: { children?: React.ReactNode }) {
-    const { server } = useServer();
+    const { server, isLoading: isServerLoading } = useServer();
     const params = useSubsonicParams();
     const cover = useCoverBuilder();
     const cache = useCache();
@@ -148,7 +148,8 @@ export default function DownloadProvider({ children }: { children?: React.ReactN
     }, []);
 
     useEffect(() => {
-        if (initializedRef.current) return;
+        // Wait for the stored server so custom headers are applied before downloads resume.
+        if (isServerLoading || initializedRef.current) return;
         initializedRef.current = true;
 
         DownloadManager.configure({
@@ -298,7 +299,7 @@ export default function DownloadProvider({ children }: { children?: React.ReactN
             if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
             if (cleanupTimerRef.current) clearTimeout(cleanupTimerRef.current);
         };
-    }, []);
+    }, [isServerLoading]);
 
     const convertToTrackItem = useCallback((child: Child): TrackItem => {
         const streamParams: any = { id: child.id, ...params };

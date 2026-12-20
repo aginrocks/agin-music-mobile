@@ -31,7 +31,7 @@ export function useCoverBuilder() {
      */
     const withHeaders = useCallback(<T extends ImageSource>(source: T): T => {
         if (!hasHeaders(customHeaders) || !isServerUrl(source.uri, server.url)) return source;
-        return { ...source, headers: { ...source.headers, ...customHeaders } };
+        return { ...source, headers: source.headers ? { ...source.headers, ...customHeaders } : customHeaders };
     }, [customHeaders, server.url]);
 
     return { generateUrl, generateSource, withHeaders, params };

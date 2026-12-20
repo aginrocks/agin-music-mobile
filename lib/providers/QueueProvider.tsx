@@ -113,7 +113,7 @@ export default function QueueProvider({ children }: { children?: React.ReactNode
     const cache = useCache();
     const api = useApi();
     const params = useSubsonicParams();
-    const { server } = useServer();
+    const { server, isLoading: isServerLoading } = useServer();
     const cover = useCoverBuilder();
     const helpers = useApiHelpers();
     const maxBitRate = useSetting('streaming.maxBitRate') as string | undefined;
@@ -249,7 +249,12 @@ export default function QueueProvider({ children }: { children?: React.ReactNode
         }
     }, [queue, activeIndex, source, repeatMode, persistQueue]);
 
+    const restoreAttemptedRef = useRef(false);
     useEffect(() => {
+        // Wait for the stored server so custom headers are applied before the player starts loading.
+        if (isServerLoading || restoreAttemptedRef.current) return;
+        restoreAttemptedRef.current = true;
+
         const restoreQueue = async () => {
             try {
                 const persistSetting = await AsyncStorage.getItem('settings.app.persistQueue');
@@ -286,7 +291,7 @@ export default function QueueProvider({ children }: { children?: React.ReactNode
                 restoreQueue();
             }
         });
-    }, []);
+    }, [isServerLoading]);
 
     const { track: changedTrack } = useOnChangeTrack();
 

@@ -3,8 +3,11 @@ export type HttpHeaders = Record<string, string>;
 /** RFC 9110 token characters allowed in a header field name. */
 const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
-/** Visible ASCII, space and horizontal tab; rejects CR/LF and other control characters. */
-const HEADER_VALUE_PATTERN = /^[\t\x20-\x7e\x80-\xff]*$/;
+/**
+ * Visible ASCII, space and horizontal tab. Rejects CR/LF and other control characters, and non-ASCII
+ * (OkHttp on Android throws on non-ASCII header values, which would break every request).
+ */
+const HEADER_VALUE_PATTERN = /^[\t\x20-\x7e]*$/;
 
 /** Headers the app manages itself and must not be overridden. */
 const RESERVED_HEADER_NAMES = new Set(['host', 'content-length', 'transfer-encoding', 'connection', 'range']);

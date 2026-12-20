@@ -31,6 +31,18 @@ const initialServerContext: ServerContextType = {
 
 export const ServerContext = createContext<ServerContextType>(initialServerContext);
 
+/**
+ * Pushes headers to the native player. Called synchronously wherever headers change (instead of in an
+ * effect) so they are in place before any child effect starts streaming or downloading.
+ */
+function applyPlayerHeaders(headers: HttpHeaders): void {
+    try {
+        TrackPlayer.setRequestHeaders(headers);
+    } catch (error) {
+        console.error('Failed to apply custom headers to the player:', describeRequestError(error));
+    }
+}
+
 export default function ServerProvider({ children }: { children?: React.ReactNode }) {
     const [server, setServer] = useState<Server>(initialServer);
     const [serverAuth, setServerAuth] = useState<ServerAuth>({});
@@ -48,20 +60,16 @@ export default function ServerProvider({ children }: { children?: React.ReactNod
     }, [server]);
 
     useEffect(() => {
-        try {
-            TrackPlayer.setRequestHeaders(server.customHeaders);
-        } catch (error) {
-            console.error('Failed to apply custom headers to the player:', describeRequestError(error));
-        }
-    }, [server.customHeaders]);
-
-    useEffect(() => {
         (async () => {
             try {
-                setServer(await loadStoredServer());
+                const stored = await loadStoredServer();
+                applyPlayerHeaders(stored.customHeaders);
+                setServer(stored);
                 setIsLoading(false);
             } catch (error) {
                 console.error('Error loading server data:', describeRequestError(error));
+                // Don't block providers waiting on the stored server; fall back to the logged-out state.
+                setIsLoading(false);
             }
         })();
     }, []);
@@ -131,6 +139,7 @@ export default function ServerProvider({ children }: { children?: React.ReactNod
                 customHeaders: headers,
             }
 
+            applyPlayerHeaders(headers);
             setServer(serverData);
 
             return {
@@ -200,10 +209,12 @@ export default function ServerProvider({ children }: { children?: React.ReactNod
 
     const setCustomHeaders = useCallback((customHeaders: HttpHeaders) => {
         const headers = sanitizeHeaders(customHeaders);
+        applyPlayerHeaders(headers);
         setServer(s => ({ ...s, customHeaders: headers }));
     }, []);
 
     const logOut = useCallback(async () => {
+        applyPlayerHeaders({});
         setServer(initialServer);
         setServerAuth({});
         await clearStoredServer();
