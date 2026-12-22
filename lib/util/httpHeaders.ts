@@ -64,6 +64,15 @@ export function headersEqual(a: HttpHeaders, b: HttpHeaders): boolean {
 }
 
 /**
+ * `scheme://host[:port]` of an http(s) URL, or null. Native code uses it to scope headers to the
+ * server so they are never sent to other hosts.
+ */
+export function originOf(url: string): string | null {
+    const match = /^(https?:\/\/[^/?#\s]+)/i.exec(url.trim());
+    return match ? match[1] : null;
+}
+
+/**
  * Whether `url` points at `serverUrl` (same origin and path prefix).
  * Used to make sure custom headers are only ever sent to the configured server.
  */

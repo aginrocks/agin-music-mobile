@@ -1,5 +1,5 @@
 diff --git a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/HybridTrackPlayer.kt b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/HybridTrackPlayer.kt
-index f4d288d..e901dbe 100644
+index f4d288d..8ac35c9 100644
 --- a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/HybridTrackPlayer.kt
 +++ b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/HybridTrackPlayer.kt
 @@ -4,6 +4,7 @@ import androidx.annotation.Keep
@@ -10,14 +10,19 @@ index f4d288d..e901dbe 100644
  import com.margelo.nitro.nitroplayer.core.TrackPlayerCore
  
  @DoNotStrip
-@@ -165,6 +166,12 @@ class HybridTrackPlayer : HybridTrackPlayerSpec() {
+@@ -165,6 +166,17 @@ class HybridTrackPlayer : HybridTrackPlayerSpec() {
              core.getPlayBackSpeed()
          }
  
 +    @DoNotStrip
 +    @Keep
-+    override fun setRequestHeaders(headers: Map<String, String>) {
-+        NitroPlayerHttpHeaders.set(headers)
++    override fun setRequestHeaders(
++        origin: String,
++        headers: Map<String, String>,
++    ) {
++        val context =
++            NitroModules.applicationContext ?: throw IllegalStateException("React Context is not initialized")
++        NitroPlayerHttpHeaders.set(context, origin, headers)
 +    }
 +
      override fun onTracksNeedUpdate(callback: (tracks: Array<TrackItem>, lookahead: Double) -> Unit) {
@@ -25,57 +30,247 @@ index f4d288d..e901dbe 100644
              callback(tracks.toTypedArray(), lookahead.toDouble())
 diff --git a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/core/NitroPlayerHttpHeaders.kt b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/core/NitroPlayerHttpHeaders.kt
 new file mode 100644
-index 0000000..a871bb1
+index 0000000..b69a7d7
 --- /dev/null
 +++ b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/core/NitroPlayerHttpHeaders.kt
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,235 @@
 +package com.margelo.nitro.nitroplayer.core
 +
 +import android.content.Context
++import android.security.keystore.KeyGenParameterSpec
++import android.security.keystore.KeyProperties
++import android.util.Base64
 +import androidx.annotation.OptIn
 +import androidx.media3.common.util.UnstableApi
 +import androidx.media3.datasource.DataSource
 +import androidx.media3.datasource.DefaultDataSource
 +import androidx.media3.datasource.DefaultHttpDataSource
-+import java.net.URLConnection
++import androidx.media3.datasource.ResolvingDataSource
++import org.json.JSONObject
++import java.net.HttpURLConnection
++import java.net.URL
++import java.security.KeyStore
++import javax.crypto.Cipher
++import javax.crypto.KeyGenerator
++import javax.crypto.SecretKey
++import javax.crypto.spec.GCMParameterSpec
 +
 +/**
-+ * Process-wide HTTP headers attached to every network request made by the player
-+ * (streaming, preloading, downloads and artwork).
++ * Process-wide HTTP headers for requests made by the player (streaming, preloading,
++ * downloads and artwork).
 + *
-+ * Headers are held in memory only and are never persisted or logged.
++ * Headers are only attached to requests whose origin matches the configured origin, so they are
++ * never sent to other hosts. They are persisted encrypted with an Android Keystore key so that
++ * WorkManager downloads and media session playback started without JavaScript still send them.
++ * Header values are never logged.
 + */
 +@OptIn(UnstableApi::class)
 +object NitroPlayerHttpHeaders {
++    private const val TAG = "NitroPlayerHttpHeaders"
++    private const val PREFS_NAME = "nitro_player_http_headers"
++    private const val PREF_PAYLOAD = "payload"
++    private const val KEY_ALIAS = "nitro_player_http_headers_key"
++    private const val ANDROID_KEYSTORE = "AndroidKeyStore"
++    private const val CIPHER_TRANSFORMATION = "AES/GCM/NoPadding"
++    private const val GCM_TAG_LENGTH_BITS = 128
++    private const val MAX_REDIRECTS = 20
++    private val REDIRECT_CODES =
++        setOf(
++            HttpURLConnection.HTTP_MULT_CHOICE,
++            HttpURLConnection.HTTP_MOVED_PERM,
++            HttpURLConnection.HTTP_MOVED_TEMP,
++            HttpURLConnection.HTTP_SEE_OTHER,
++            307,
++            308,
++        )
++
++    private data class State(
++        val origin: String?,
++        val headers: Map<String, String>,
++    )
++
 +    @Volatile
-+    private var headers: Map<String, String> = emptyMap()
++    private var state = State(null, emptyMap())
++
++    @Volatile
++    private var loaded = false
++
++    /** Loads persisted headers once per process. Safe to call repeatedly from any thread. */
++    fun ensureLoaded(context: Context) {
++        if (loaded) return
++        synchronized(this) {
++            if (loaded) return
++            state = readPersisted(context.applicationContext)
++            loaded = true
++        }
++    }
 +
 +    /**
-+     * Shared HTTP data source factory. Data sources created from it read the
-+     * current headers at open time, so updates apply to subsequent requests.
++     * Replaces the headers and the origin they belong to, and persists them.
++     * An empty origin or empty headers clears them.
 +     */
-+    val httpDataSourceFactory: DefaultHttpDataSource.Factory = DefaultHttpDataSource.Factory()
-+
-+    fun set(newHeaders: Map<String, String>) {
-+        val copy = newHeaders.toMap()
++    fun set(
++        context: Context,
++        origin: String,
++        headers: Map<String, String>,
++    ) {
++        val normalizedOrigin = normalizeOrigin(origin)
++        val newState =
++            if (normalizedOrigin == null || headers.isEmpty()) State(null, emptyMap()) else State(normalizedOrigin, headers.toMap())
 +        synchronized(this) {
-+            headers = copy
-+            httpDataSourceFactory.setDefaultRequestProperties(copy)
++            state = newState
++            loaded = true
++            persist(context.applicationContext, newState)
 +        }
 +    }
 +
-+    fun get(): Map<String, String> = headers
++    /** Headers for a request to [url]: empty unless the URL's origin matches the configured origin. */
++    fun headersFor(url: String): Map<String, String> {
++        val current = state
++        if (current.origin == null || current.headers.isEmpty()) return emptyMap()
++        return if (normalizeOrigin(url) == current.origin) current.headers else emptyMap()
++    }
 +
-+    fun applyTo(connection: URLConnection) {
-+        for ((name, value) in headers) {
-+            connection.setRequestProperty(name, value)
++    /**
++     * Opens a connection to [url], following same-protocol redirects manually so headers are
++     * re-evaluated per hop and never forwarded to another origin. [configure] is applied to every
++     * hop before it connects (timeouts etc.). The returned connection is connected.
++     */
++    fun openConnection(
++        url: String,
++        configure: (HttpURLConnection) -> Unit,
++    ): HttpURLConnection {
++        var current = URL(url)
++        var redirects = 0
++        while (true) {
++            val connection = current.openConnection() as HttpURLConnection
++            connection.instanceFollowRedirects = false
++            configure(connection)
++            for ((name, value) in headersFor(current.toString())) {
++                connection.setRequestProperty(name, value)
++            }
++
++            val responseCode = connection.responseCode
++            if (responseCode !in REDIRECT_CODES || redirects >= MAX_REDIRECTS) return connection
++
++            val location = connection.getHeaderField("Location") ?: return connection
++            val next = URL(current, location)
++            // Match HttpURLConnection's default: no cross-protocol redirects.
++            if (next.protocol != current.protocol) return connection
++
++            connection.disconnect()
++            current = next
++            redirects++
 +        }
 +    }
 +
-+    fun dataSourceFactory(context: Context): DataSource.Factory = DefaultDataSource.Factory(context, httpDataSourceFactory)
++    /**
++     * Data source factory for ExoPlayer and the session bitmap loader. Headers are resolved per
++     * request from the current state, so updates apply to subsequent requests.
++     */
++    fun dataSourceFactory(context: Context): DataSource.Factory {
++        val resolver =
++            ResolvingDataSource.Resolver { dataSpec ->
++                val headers = headersFor(dataSpec.uri.toString())
++                if (headers.isEmpty()) dataSpec else dataSpec.withAdditionalHeaders(headers)
++            }
++        return DefaultDataSource.Factory(context, ResolvingDataSource.Factory(DefaultHttpDataSource.Factory(), resolver))
++    }
++
++    /** Lower-cased `scheme://host:port` with the default port made explicit, or null if not http(s). */
++    private fun normalizeOrigin(url: String): String? {
++        if (url.isEmpty()) return null
++        return try {
++            val parsed = URL(url)
++            val scheme = parsed.protocol.lowercase()
++            if (scheme != "http" && scheme != "https") return null
++            val host = parsed.host?.lowercase()
++            if (host.isNullOrEmpty()) return null
++            val port = if (parsed.port != -1) parsed.port else parsed.defaultPort
++            "$scheme://$host:$port"
++        } catch (e: Exception) {
++            null
++        }
++    }
++
++    private fun readPersisted(context: Context): State {
++        val payload =
++            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(PREF_PAYLOAD, null)
++                ?: return State(null, emptyMap())
++        return try {
++            val json = JSONObject(decrypt(payload))
++            val origin = normalizeOrigin(json.optString("origin"))
++            val headersJson = json.optJSONObject("headers") ?: JSONObject()
++            val headers = mutableMapOf<String, String>()
++            for (name in headersJson.keys()) {
++                headers[name] = headersJson.getString(name)
++            }
++            if (origin == null || headers.isEmpty()) State(null, emptyMap()) else State(origin, headers)
++        } catch (e: Exception) {
++            // Undecryptable (e.g. restored from backup on another device) or corrupt: drop it.
++            NitroPlayerLogger.log(TAG, "Discarding unreadable persisted headers: ${e.javaClass.simpleName}")
++            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(PREF_PAYLOAD).apply()
++            State(null, emptyMap())
++        }
++    }
++
++    private fun persist(
++        context: Context,
++        newState: State,
++    ) {
++        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
++        if (newState.origin == null) {
++            prefs.edit().remove(PREF_PAYLOAD).commit()
++            return
++        }
++        try {
++            val json =
++                JSONObject()
++                    .put("origin", newState.origin)
++                    .put("headers", JSONObject(newState.headers))
++            prefs.edit().putString(PREF_PAYLOAD, encrypt(json.toString())).commit()
++        } catch (e: Exception) {
++            // Keep the in-memory headers; only background work without JS is affected.
++            NitroPlayerLogger.log(TAG, "Failed to persist headers: ${e.javaClass.simpleName}")
++            prefs.edit().remove(PREF_PAYLOAD).commit()
++        }
++    }
++
++    private fun secretKey(): SecretKey {
++        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
++        (keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
++
++        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
++        generator.init(
++            KeyGenParameterSpec
++                .Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
++                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
++                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
++                .setKeySize(256)
++                .build(),
++        )
++        return generator.generateKey()
++    }
++
++    private fun encrypt(plaintext: String): String {
++        val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
++        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
++        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
++        return Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ciphertext, Base64.NO_WRAP)
++    }
++
++    private fun decrypt(payload: String): String {
++        val parts = payload.split(":")
++        require(parts.size == 2) { "Malformed payload" }
++        val iv = Base64.decode(parts[0], Base64.NO_WRAP)
++        val ciphertext = Base64.decode(parts[1], Base64.NO_WRAP)
++        val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
++        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
++        return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
++    }
 +}
 diff --git a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/core/TrackPlayerCore.kt b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/core/TrackPlayerCore.kt
-index 6132a34..c3254ac 100644
+index 6132a34..9572afc 100644
 --- a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/core/TrackPlayerCore.kt
 +++ b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/core/TrackPlayerCore.kt
 @@ -11,6 +11,7 @@ import androidx.media3.common.MediaMetadata
@@ -86,7 +281,17 @@ index 6132a34..c3254ac 100644
  import com.margelo.nitro.core.NullType
  import com.margelo.nitro.nitroplayer.CurrentPlayingType
  import com.margelo.nitro.nitroplayer.NitroPlayerPackage
-@@ -146,6 +147,9 @@ class TrackPlayerCore private constructor(
+@@ -111,6 +112,9 @@ class TrackPlayerCore private constructor(
+     }
+ 
+     init {
++        // Load persisted request headers before any playback (e.g. media session resume without JS)
++        NitroPlayerHttpHeaders.ensureLoaded(context)
++
+         // Run synchronously on main thread to avoid deadlock
+         // when awaitInitialization is called from main thread
+         val initRunnable =
+@@ -146,6 +150,9 @@ class TrackPlayerCore private constructor(
                      ExoPlayer
                          .Builder(context)
                          .setLoadControl(loadControl)
@@ -96,7 +301,7 @@ index 6132a34..c3254ac 100644
                          .setAudioAttributes(audioAttributes, true) // handleAudioFocus = true for gapless
                          .setHandleAudioBecomingNoisy(true) // Pause when headphones disconnected
                          .setPauseAtEndOfMediaItems(false) // Don't pause between items - key for gapless!
-@@ -443,6 +447,29 @@ class TrackPlayerCore private constructor(
+@@ -443,6 +450,29 @@ class TrackPlayerCore private constructor(
          }
      }
  
@@ -127,18 +332,20 @@ index 6132a34..c3254ac 100644
       * Get current playlist ID
       */
 diff --git a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/download/DownloadWorker.kt b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/download/DownloadWorker.kt
-index 1ba2da2..88d1e16 100644
+index 1ba2da2..1c9f1d9 100644
 --- a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/download/DownloadWorker.kt
 +++ b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/download/DownloadWorker.kt
-@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
+@@ -15,8 +15,8 @@ import kotlinx.coroutines.withContext
  import java.io.BufferedInputStream
  import java.io.File
  import java.io.FileOutputStream
 +import com.margelo.nitro.nitroplayer.core.NitroPlayerHttpHeaders
  import java.net.HttpURLConnection
- import java.net.URL
+-import java.net.URL
  
-@@ -61,6 +62,11 @@ class DownloadWorker(
+ /**
+  * WorkManager worker for background downloads
+@@ -61,6 +61,11 @@ class DownloadWorker(
                  // Perform download
                  val localPath = downloadFile(downloadId, trackId, urlString, storageLocation)
  
@@ -150,7 +357,7 @@ index 1ba2da2..88d1e16 100644
                  if (localPath != null) {
                      downloadManager.onComplete(downloadId, trackId, localPath)
                      Result.success()
-@@ -76,6 +82,11 @@ class DownloadWorker(
+@@ -76,6 +81,11 @@ class DownloadWorker(
                      Result.retry()
                  }
              } catch (e: Exception) {
@@ -162,14 +369,25 @@ index 1ba2da2..88d1e16 100644
                  val errorReason =
                      when {
                          e.message?.contains("network", ignoreCase = true) == true -> DownloadErrorReason.NETWORK_ERROR
-@@ -117,6 +128,7 @@ class DownloadWorker(
-                 connection = url.openConnection() as HttpURLConnection
-                 connection.connectTimeout = 30000
-                 connection.readTimeout = 30000
-+                NitroPlayerHttpHeaders.applyTo(connection)
-                 connection.connect()
+@@ -113,11 +123,13 @@ class DownloadWorker(
+             var outputStream: FileOutputStream? = null
+ 
+             try {
+-                val url = URL(urlString)
+-                connection = url.openConnection() as HttpURLConnection
+-                connection.connectTimeout = 30000
+-                connection.readTimeout = 30000
+-                connection.connect()
++                // Headers may be needed before JS has run (WorkManager retry or process restart).
++                NitroPlayerHttpHeaders.ensureLoaded(context)
++                connection =
++                    NitroPlayerHttpHeaders.openConnection(urlString) {
++                        it.connectTimeout = 30000
++                        it.readTimeout = 30000
++                    }
  
                  val responseCode = connection.responseCode
+                 if (responseCode != HttpURLConnection.HTTP_OK) {
 @@ -163,6 +175,11 @@ class DownloadWorker(
                  var lastProgressUpdate = System.currentTimeMillis()
  
@@ -183,7 +401,7 @@ index 1ba2da2..88d1e16 100644
                      bytesDownloaded += bytesRead
  
 diff --git a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/media/MediaSessionManager.kt b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/media/MediaSessionManager.kt
-index f6cbb4e..a99595b 100644
+index f6cbb4e..55c07f4 100644
 --- a/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/media/MediaSessionManager.kt
 +++ b/node_modules/react-native-nitro-player/android/src/main/java/com/margelo/nitro/nitroplayer/media/MediaSessionManager.kt
 @@ -11,11 +11,16 @@ import android.graphics.BitmapFactory
@@ -211,7 +429,15 @@ index f6cbb4e..a99595b 100644
  import com.margelo.nitro.nitroplayer.core.NitroPlayerLogger
  import com.margelo.nitro.nitroplayer.core.TrackPlayerCore
  import com.margelo.nitro.nitroplayer.media.NitroPlayerMediaBrowserService
-@@ -87,11 +93,25 @@ class MediaSessionManager(
+@@ -32,7 +38,6 @@ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+-import java.net.URL
+ 
+ class MediaSessionManager(
+     private val context: Context,
+@@ -87,11 +92,25 @@ class MediaSessionManager(
          }
      }
  
@@ -237,15 +463,18 @@ index f6cbb4e..a99595b 100644
                      .setCallback(
                          object : MediaSession.Callback {
                              override fun onConnect(
-@@ -288,8 +308,9 @@ class MediaSessionManager(
+@@ -288,8 +307,12 @@ class MediaSessionManager(
          return try {
              val bitmap =
                  withContext(Dispatchers.IO) {
 -                    val url = URL(artworkUrl)
 -                    BitmapFactory.decodeStream(url.openConnection().getInputStream())
-+                    val connection = URL(artworkUrl).openConnection()
-+                    NitroPlayerHttpHeaders.applyTo(connection)
-+                    connection.getInputStream().use { BitmapFactory.decodeStream(it) }
++                    val connection = NitroPlayerHttpHeaders.openConnection(artworkUrl) {}
++                    try {
++                        connection.inputStream.use { BitmapFactory.decodeStream(it) }
++                    } finally {
++                        connection.disconnect()
++                    }
                  }
              // Cache the bitmap
              if (bitmap != null) {
@@ -263,31 +492,35 @@ index ebc150e..7598a1d 100644
  
          return true
 diff --git a/node_modules/react-native-nitro-player/ios/HybridTrackPlayer.swift b/node_modules/react-native-nitro-player/ios/HybridTrackPlayer.swift
-index 27fa456..b9dec2f 100644
+index 27fa456..f4a30ed 100644
 --- a/node_modules/react-native-nitro-player/ios/HybridTrackPlayer.swift
 +++ b/node_modules/react-native-nitro-player/ios/HybridTrackPlayer.swift
-@@ -192,4 +192,8 @@ final class HybridTrackPlayer: HybridTrackPlayerSpec {
+@@ -192,4 +192,10 @@ final class HybridTrackPlayer: HybridTrackPlayerSpec {
      }
      
    }
 +
-+  func setRequestHeaders(headers: Dictionary<String, String>) throws {
-+    NitroPlayerHttpHeaders.shared.set(headers)
++  func setRequestHeaders(origin: String, headers: Dictionary<String, String>) throws {
++    if NitroPlayerHttpHeaders.shared.set(origin: origin, headers: headers) {
++      core.onRequestHeadersChanged()
++    }
 +  }
  }
 diff --git a/node_modules/react-native-nitro-player/ios/core/NitroPlayerHttpHeaders.swift b/node_modules/react-native-nitro-player/ios/core/NitroPlayerHttpHeaders.swift
 new file mode 100644
-index 0000000..c774897
+index 0000000..d879866
 --- /dev/null
 +++ b/node_modules/react-native-nitro-player/ios/core/NitroPlayerHttpHeaders.swift
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,116 @@
 +import AVFoundation
 +import Foundation
 +
-+/// Process-wide HTTP headers attached to every network request made by the player
++/// Process-wide HTTP headers for requests made by the player
 +/// (streaming, preloading, downloads and artwork).
 +///
-+/// Headers are held in memory only and are never persisted or logged.
++/// Headers are only attached to requests whose origin (scheme, host, port) matches the
++/// configured origin, so they are never sent to other hosts. They are held in memory only
++/// and are never logged.
 +final class NitroPlayerHttpHeaders {
 +  static let shared = NitroPlayerHttpHeaders()
 +
@@ -295,48 +528,125 @@ index 0000000..c774897
 +  private static let assetHeaderFieldsKey = "AVURLAssetHTTPHeaderFieldsKey"
 +
 +  private let lock = NSLock()
++  private var origin: String?
 +  private var headers: [String: String] = [:]
++  private var currentGeneration = 0
++
++  /// Session for artwork fetches that drops the headers when a redirect leaves the origin.
++  let dataSession: URLSession = URLSession(
++    configuration: .default,
++    delegate: RedirectHeaderScopingDelegate(),
++    delegateQueue: nil
++  )
 +
 +  private init() {}
 +
-+  func set(_ newHeaders: [String: String]) {
-+    lock.lock()
-+    headers = newHeaders
-+    lock.unlock()
-+  }
-+
-+  func get() -> [String: String] {
++  /// Incremented on every change; lets callers discard work started with old headers.
++  var generation: Int {
 +    lock.lock()
 +    defer { lock.unlock() }
++    return currentGeneration
++  }
++
++  /// Replaces the headers and the origin they belong to. Returns whether anything changed.
++  @discardableResult
++  func set(origin newOrigin: String, headers newHeaders: [String: String]) -> Bool {
++    let normalized = URL(string: newOrigin).flatMap(NitroPlayerHttpHeaders.normalizedOrigin)
++    let effectiveOrigin = (normalized == nil || newHeaders.isEmpty) ? nil : normalized
++    let effectiveHeaders = effectiveOrigin == nil ? [:] : newHeaders
++
++    lock.lock()
++    defer { lock.unlock() }
++    if effectiveOrigin == origin && effectiveHeaders == headers { return false }
++    origin = effectiveOrigin
++    headers = effectiveHeaders
++    currentGeneration += 1
++    return true
++  }
++
++  /// Headers for a request to `url`: empty unless the URL's origin matches the configured origin.
++  func headers(for url: URL) -> [String: String] {
++    lock.lock()
++    defer { lock.unlock() }
++    guard let origin = origin, !headers.isEmpty,
++      NitroPlayerHttpHeaders.normalizedOrigin(url) == origin
++    else { return [:] }
 +    return headers
 +  }
 +
-+  /// Creates an asset for the given URL, attaching headers for remote URLs.
++  /// Creates an asset for the given URL, attaching headers when it points at the configured origin.
 +  func makeAsset(url: URL) -> AVURLAsset {
-+    let current = get()
-+    if url.isFileURL || current.isEmpty {
++    let scoped = url.isFileURL ? [:] : headers(for: url)
++    if scoped.isEmpty {
 +      return AVURLAsset(url: url)
 +    }
-+    return AVURLAsset(url: url, options: [NitroPlayerHttpHeaders.assetHeaderFieldsKey: current])
++    return AVURLAsset(url: url, options: [NitroPlayerHttpHeaders.assetHeaderFieldsKey: scoped])
 +  }
 +
-+  /// Creates a request for the given URL with headers applied.
++  /// Creates a request for the given URL, attaching headers when it points at the configured origin.
 +  func makeRequest(url: URL) -> URLRequest {
 +    var request = URLRequest(url: url)
-+    for (name, value) in get() {
++    for (name, value) in headers(for: url) {
 +      request.setValue(value, forHTTPHeaderField: name)
 +    }
 +    return request
 +  }
++
++  /// Lower-cased `scheme://host:port` with the default port made explicit, or nil if not http(s).
++  static func normalizedOrigin(_ url: URL) -> String? {
++    guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
++      let host = url.host?.lowercased(), !host.isEmpty
++    else { return nil }
++    let port = url.port ?? (scheme == "https" ? 443 : 80)
++    return "\(scheme)://\(host):\(port)"
++  }
++}
++
++/// Re-evaluates the custom headers on every redirect so they never follow a redirect to another origin.
++private final class RedirectHeaderScopingDelegate: NSObject, URLSessionTaskDelegate {
++  func urlSession(
++    _ session: URLSession, task: URLSessionTask,
++    willPerformHTTPRedirection response: HTTPURLResponse,
++    newRequest request: URLRequest,
++    completionHandler: @escaping (URLRequest?) -> Void
++  ) {
++    guard let url = request.url else {
++      completionHandler(request)
++      return
++    }
++    var scoped = request
++    let allowed = NitroPlayerHttpHeaders.shared.headers(for: url)
++    // Requests on this session only carry headers added by makeRequest, so drop any original
++    // header that is not allowed for the redirect target.
++    let original = task.originalRequest?.allHTTPHeaderFields ?? [:]
++    for name in original.keys where allowed[name] == nil {
++      scoped.setValue(nil, forHTTPHeaderField: name)
++    }
++    for (name, value) in allowed {
++      scoped.setValue(value, forHTTPHeaderField: name)
++    }
++    completionHandler(scoped)
++  }
 +}
 diff --git a/node_modules/react-native-nitro-player/ios/core/TrackPlayerCore.swift b/node_modules/react-native-nitro-player/ios/core/TrackPlayerCore.swift
-index de18c45..f31e37c 100644
+index de18c45..f13280f 100644
 --- a/node_modules/react-native-nitro-player/ios/core/TrackPlayerCore.swift
 +++ b/node_modules/react-native-nitro-player/ios/core/TrackPlayerCore.swift
-@@ -638,6 +638,29 @@ class TrackPlayerCore: NSObject {
+@@ -638,6 +638,40 @@ class TrackPlayerCore: NSObject {
      }
    }
  
++  /// Called when request headers change. Preloaded assets and queued items carry the headers they
++  /// were created with, so discard them and rebuild the upcoming items (the current item keeps playing).
++  func onRequestHeadersChanged() {
++    DispatchQueue.main.async { [weak self] in
++      guard let self = self else { return }
++      self.preloadedAssets.removeAll()
++      guard self.player?.currentItem != nil else { return }
++      self.rebuildAVQueueFromCurrentPosition()
++    }
++  }
++
 +  func reorderPlaylist(playlistId: String, oldIndex: Int, newIndex: Int) {
 +    DispatchQueue.main.async { [weak self] in
 +      guard let self = self else { return }
@@ -363,7 +673,7 @@ index de18c45..f31e37c 100644
    // MARK: - Public Methods
  
    func getCurrentPlaylistId() -> String? {
-@@ -720,7 +743,7 @@ class TrackPlayerCore: NSObject {
+@@ -720,7 +754,7 @@ class TrackPlayerCore: NSObject {
        // AVQueuePlayer's internal audio buffer pre-roll, not timing metadata.
        // Precise timing only helps with accurate VBR duration display, at the cost of
        // deep file scanning that delays readyToPlay.
@@ -372,15 +682,25 @@ index de18c45..f31e37c 100644
      }
  
      let item = AVPlayerItem(asset: asset)
-@@ -784,7 +807,7 @@ class TrackPlayerCore: NSObject {
+@@ -784,7 +818,8 @@ class TrackPlayerCore: NSObject {
  
          guard let url = URL(string: track.url) else { continue }
  
 -        let asset = AVURLAsset(url: url)
++        let headersGeneration = NitroPlayerHttpHeaders.shared.generation
 +        let asset = NitroPlayerHttpHeaders.shared.makeAsset(url: url)
  
          // Preload essential keys for gapless playback
          asset.loadValuesAsynchronously(forKeys: Constants.preloadAssetKeys) { [weak self] in
+@@ -800,6 +835,8 @@ class TrackPlayerCore: NSObject {
+ 
+           if allKeysLoaded {
+             DispatchQueue.main.async {
++              // Drop assets created with headers that have since changed
++              guard headersGeneration == NitroPlayerHttpHeaders.shared.generation else { return }
+               self?.preloadedAssets[track.id] = asset
+               NitroPlayerLogger.log("TrackPlayerCore", "🎯 Preloaded asset for upcoming track: \(track.title)")
+             }
 diff --git a/node_modules/react-native-nitro-player/ios/download/DownloadManagerCore.swift b/node_modules/react-native-nitro-player/ios/download/DownloadManagerCore.swift
 index 3f0b124..ce824ef 100644
 --- a/node_modules/react-native-nitro-player/ios/download/DownloadManagerCore.swift
@@ -435,7 +755,7 @@ index 4052438..24da73b 100644
          return
        }
 diff --git a/node_modules/react-native-nitro-player/ios/media/MediaSessionManager.swift b/node_modules/react-native-nitro-player/ios/media/MediaSessionManager.swift
-index 90cf818..011b7b0 100644
+index 90cf818..8eac209 100644
 --- a/node_modules/react-native-nitro-player/ios/media/MediaSessionManager.swift
 +++ b/node_modules/react-native-nitro-player/ios/media/MediaSessionManager.swift
 @@ -295,7 +295,7 @@ class MediaSessionManager {
@@ -443,7 +763,7 @@ index 90cf818..011b7b0 100644
      }
  
 -    URLSession.shared.dataTask(with: imageUrl) { [weak self] data, _, _ in
-+    URLSession.shared.dataTask(with: NitroPlayerHttpHeaders.shared.makeRequest(url: imageUrl)) { [weak self] data, _, _ in
++    NitroPlayerHttpHeaders.shared.dataSession.dataTask(with: NitroPlayerHttpHeaders.shared.makeRequest(url: imageUrl)) { [weak self] data, _, _ in
        guard let data = data, let image = UIImage(data: data) else {
          DispatchQueue.main.async { completion(nil) }
          return
@@ -461,24 +781,29 @@ index 7d5bb08..bcd02e1 100644
  
      return true
 diff --git a/node_modules/react-native-nitro-player/lib/specs/TrackPlayer.nitro.d.ts b/node_modules/react-native-nitro-player/lib/specs/TrackPlayer.nitro.d.ts
-index ce5df38..0bab77b 100644
+index ce5df38..58442f8 100644
 --- a/node_modules/react-native-nitro-player/lib/specs/TrackPlayer.nitro.d.ts
 +++ b/node_modules/react-native-nitro-player/lib/specs/TrackPlayer.nitro.d.ts
-@@ -91,4 +91,12 @@ export interface TrackPlayer extends HybridObject<{
+@@ -91,4 +91,17 @@ export interface TrackPlayer extends HybridObject<{
       * @returns Promise resolving to playback speed
       */
      getPlaybackSpeed(): Promise<number>;
 +    /**
-+     * Set HTTP headers sent with every network request the player makes:
++     * Set HTTP headers sent with network requests the player makes:
 +     * streaming, preloading, downloads and media session artwork.
-+     * Headers are kept in memory only (never persisted) and replace any
-+     * previously set headers. Pass an empty object to clear them.
++     * Headers are only attached to requests whose origin (scheme, host, port)
++     * matches `origin`; requests to any other host never receive them.
++     * Replaces any previously set headers. Pass an empty origin or an empty
++     * object to clear them. On Android the headers are persisted encrypted
++     * (Android Keystore) so background downloads and media session playback
++     * work before JavaScript starts.
++     * @param origin Origin of the server the headers belong to, e.g. https://music.example.com
 +     * @param headers Header name to value map
 +     */
-+    setRequestHeaders(headers: Record<string, string>): void;
++    setRequestHeaders(origin: string, headers: Record<string, string>): void;
  }
 diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/android/c++/JHybridTrackPlayerSpec.cpp b/node_modules/react-native-nitro-player/nitrogen/generated/android/c++/JHybridTrackPlayerSpec.cpp
-index 1f300a8..1cca9eb 100644
+index 1f300a8..c2e74c3 100644
 --- a/node_modules/react-native-nitro-player/nitrogen/generated/android/c++/JHybridTrackPlayerSpec.cpp
 +++ b/node_modules/react-native-nitro-player/nitrogen/generated/android/c++/JHybridTrackPlayerSpec.cpp
 @@ -56,6 +56,7 @@ namespace margelo::nitro::nitroplayer { enum class Reason; }
@@ -493,9 +818,9 @@ index 1f300a8..1cca9eb 100644
        return __promise;
      }();
    }
-+  void JHybridTrackPlayerSpec::setRequestHeaders(const std::unordered_map<std::string, std::string>& headers) {
-+    static const auto method = javaClassStatic()->getMethod<void(jni::alias_ref<jni::JMap<jni::JString, jni::JString>> /* headers */)>("setRequestHeaders");
-+    method(_javaPart, [&]() -> jni::local_ref<jni::JMap<jni::JString, jni::JString>> {
++  void JHybridTrackPlayerSpec::setRequestHeaders(const std::string& origin, const std::unordered_map<std::string, std::string>& headers) {
++    static const auto method = javaClassStatic()->getMethod<void(jni::alias_ref<jni::JString> /* origin */, jni::alias_ref<jni::JMap<jni::JString, jni::JString>> /* headers */)>("setRequestHeaders");
++    method(_javaPart, jni::make_jstring(origin), [&]() -> jni::local_ref<jni::JMap<jni::JString, jni::JString>> {
 +      auto __map = jni::JHashMap<jni::JString, jni::JString>::create(headers.size());
 +      for (const auto& __entry : headers) {
 +        __map->put(jni::make_jstring(__entry.first), jni::make_jstring(__entry.second));
@@ -506,19 +831,19 @@ index 1f300a8..1cca9eb 100644
  
  } // namespace margelo::nitro::nitroplayer
 diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/android/c++/JHybridTrackPlayerSpec.hpp b/node_modules/react-native-nitro-player/nitrogen/generated/android/c++/JHybridTrackPlayerSpec.hpp
-index 9ae588f..0c9dbe4 100644
+index 9ae588f..b0333fc 100644
 --- a/node_modules/react-native-nitro-player/nitrogen/generated/android/c++/JHybridTrackPlayerSpec.hpp
 +++ b/node_modules/react-native-nitro-player/nitrogen/generated/android/c++/JHybridTrackPlayerSpec.hpp
 @@ -83,6 +83,7 @@ namespace margelo::nitro::nitroplayer {
      void onTracksNeedUpdate(const std::function<void(const std::vector<TrackItem>& /* tracks */, double /* lookahead */)>& callback) override;
      std::shared_ptr<Promise<void>> setPlaybackSpeed(double speed) override;
      std::shared_ptr<Promise<double>> getPlaybackSpeed() override;
-+    void setRequestHeaders(const std::unordered_map<std::string, std::string>& headers) override;
++    void setRequestHeaders(const std::string& origin, const std::unordered_map<std::string, std::string>& headers) override;
  
    private:
      friend HybridBase;
 diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/android/kotlin/com/margelo/nitro/nitroplayer/HybridTrackPlayerSpec.kt b/node_modules/react-native-nitro-player/nitrogen/generated/android/kotlin/com/margelo/nitro/nitroplayer/HybridTrackPlayerSpec.kt
-index fcecbc8..56528a9 100644
+index fcecbc8..9b850c7 100644
 --- a/node_modules/react-native-nitro-player/nitrogen/generated/android/kotlin/com/margelo/nitro/nitroplayer/HybridTrackPlayerSpec.kt
 +++ b/node_modules/react-native-nitro-player/nitrogen/generated/android/kotlin/com/margelo/nitro/nitroplayer/HybridTrackPlayerSpec.kt
 @@ -192,6 +192,10 @@ abstract class HybridTrackPlayerSpec: HybridObject() {
@@ -527,7 +852,7 @@ index fcecbc8..56528a9 100644
  
 +  @DoNotStrip
 +  @Keep
-+  abstract fun setRequestHeaders(headers: Map<String, String>): Unit
++  abstract fun setRequestHeaders(origin: String, headers: Map<String, String>): Unit
 +
    private external fun initHybrid(): HybridData
  
@@ -589,7 +914,7 @@ index 33c8793..c303100 100644
  #include <vector>
  
 diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/ios/c++/HybridTrackPlayerSpecSwift.hpp b/node_modules/react-native-nitro-player/nitrogen/generated/ios/c++/HybridTrackPlayerSpecSwift.hpp
-index 7f37a45..718afc3 100644
+index 7f37a45..a6c5f8c 100644
 --- a/node_modules/react-native-nitro-player/nitrogen/generated/ios/c++/HybridTrackPlayerSpecSwift.hpp
 +++ b/node_modules/react-native-nitro-player/nitrogen/generated/ios/c++/HybridTrackPlayerSpecSwift.hpp
 @@ -42,6 +42,7 @@ namespace margelo::nitro::nitroplayer { enum class Reason; }
@@ -604,8 +929,8 @@ index 7f37a45..718afc3 100644
        auto __value = std::move(__result.value());
        return __value;
      }
-+    inline void setRequestHeaders(const std::unordered_map<std::string, std::string>& headers) override {
-+      auto __result = _swiftPart.setRequestHeaders(headers);
++    inline void setRequestHeaders(const std::string& origin, const std::unordered_map<std::string, std::string>& headers) override {
++      auto __result = _swiftPart.setRequestHeaders(origin, headers);
 +      if (__result.hasError()) [[unlikely]] {
 +        std::rethrow_exception(__result.error());
 +      }
@@ -614,19 +939,19 @@ index 7f37a45..718afc3 100644
    private:
      NitroPlayer::HybridTrackPlayerSpec_cxx _swiftPart;
 diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/ios/swift/HybridTrackPlayerSpec.swift b/node_modules/react-native-nitro-player/nitrogen/generated/ios/swift/HybridTrackPlayerSpec.swift
-index 0f64a4a..5d79658 100644
+index 0f64a4a..2abdc74 100644
 --- a/node_modules/react-native-nitro-player/nitrogen/generated/ios/swift/HybridTrackPlayerSpec.swift
 +++ b/node_modules/react-native-nitro-player/nitrogen/generated/ios/swift/HybridTrackPlayerSpec.swift
 @@ -43,6 +43,7 @@ public protocol HybridTrackPlayerSpec_protocol: HybridObject {
    func onTracksNeedUpdate(callback: @escaping (_ tracks: [TrackItem], _ lookahead: Double) -> Void) throws -> Void
    func setPlaybackSpeed(speed: Double) throws -> Promise<Void>
    func getPlaybackSpeed() throws -> Promise<Double>
-+  func setRequestHeaders(headers: Dictionary<String, String>) throws -> Void
++  func setRequestHeaders(origin: String, headers: Dictionary<String, String>) throws -> Void
  }
  
  public extension HybridTrackPlayerSpec_protocol {
 diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/ios/swift/HybridTrackPlayerSpec_cxx.swift b/node_modules/react-native-nitro-player/nitrogen/generated/ios/swift/HybridTrackPlayerSpec_cxx.swift
-index dfd4125..1c720ff 100644
+index dfd4125..cd93f37 100644
 --- a/node_modules/react-native-nitro-player/nitrogen/generated/ios/swift/HybridTrackPlayerSpec_cxx.swift
 +++ b/node_modules/react-native-nitro-player/nitrogen/generated/ios/swift/HybridTrackPlayerSpec_cxx.swift
 @@ -628,4 +628,23 @@ open class HybridTrackPlayerSpec_cxx {
@@ -635,9 +960,9 @@ index dfd4125..1c720ff 100644
    }
 +  
 +  @inline(__always)
-+  public final func setRequestHeaders(headers: bridge.std__unordered_map_std__string__std__string_) -> bridge.Result_void_ {
++  public final func setRequestHeaders(origin: std.string, headers: bridge.std__unordered_map_std__string__std__string_) -> bridge.Result_void_ {
 +    do {
-+      try self.__implementation.setRequestHeaders(headers: { () -> Dictionary<String, String> in
++      try self.__implementation.setRequestHeaders(origin: String(origin), headers: { () -> Dictionary<String, String> in
 +        var __dictionary = Dictionary<String, String>(minimumCapacity: headers.size())
 +        let __keys = bridge.get_std__unordered_map_std__string__std__string__keys(headers)
 +        for __key in __keys {
@@ -666,7 +991,7 @@ index 2b24229..bb2087d 100644
    }
  
 diff --git a/node_modules/react-native-nitro-player/nitrogen/generated/shared/c++/HybridTrackPlayerSpec.hpp b/node_modules/react-native-nitro-player/nitrogen/generated/shared/c++/HybridTrackPlayerSpec.hpp
-index 3b0bfaf..b79448d 100644
+index 3b0bfaf..760b198 100644
 --- a/node_modules/react-native-nitro-player/nitrogen/generated/shared/c++/HybridTrackPlayerSpec.hpp
 +++ b/node_modules/react-native-nitro-player/nitrogen/generated/shared/c++/HybridTrackPlayerSpec.hpp
 @@ -37,6 +37,7 @@ namespace margelo::nitro::nitroplayer { enum class TrackPlayerState; }
@@ -681,7 +1006,7 @@ index 3b0bfaf..b79448d 100644
        virtual void onTracksNeedUpdate(const std::function<void(const std::vector<TrackItem>& /* tracks */, double /* lookahead */)>& callback) = 0;
        virtual std::shared_ptr<Promise<void>> setPlaybackSpeed(double speed) = 0;
        virtual std::shared_ptr<Promise<double>> getPlaybackSpeed() = 0;
-+      virtual void setRequestHeaders(const std::unordered_map<std::string, std::string>& headers) = 0;
++      virtual void setRequestHeaders(const std::string& origin, const std::unordered_map<std::string, std::string>& headers) = 0;
  
      protected:
        // Hybrid Setup
@@ -716,20 +1041,25 @@ index 5c7f61f..ccd9dc6 100644
    }, [refresh])
  
 diff --git a/node_modules/react-native-nitro-player/src/specs/TrackPlayer.nitro.ts b/node_modules/react-native-nitro-player/src/specs/TrackPlayer.nitro.ts
-index bcd612a..e227193 100644
+index bcd612a..8a1ba03 100644
 --- a/node_modules/react-native-nitro-player/src/specs/TrackPlayer.nitro.ts
 +++ b/node_modules/react-native-nitro-player/src/specs/TrackPlayer.nitro.ts
-@@ -144,4 +144,13 @@ export interface TrackPlayer
+@@ -144,4 +144,18 @@ export interface TrackPlayer
     * @returns Promise resolving to playback speed
     */
    getPlaybackSpeed(): Promise<number>
 +
 +  /**
-+   * Set HTTP headers sent with every network request the player makes:
++   * Set HTTP headers sent with network requests the player makes:
 +   * streaming, preloading, downloads and media session artwork.
-+   * Headers are kept in memory only (never persisted) and replace any
-+   * previously set headers. Pass an empty object to clear them.
++   * Headers are only attached to requests whose origin (scheme, host, port)
++   * matches `origin`; requests to any other host never receive them.
++   * Replaces any previously set headers. Pass an empty origin or an empty
++   * object to clear them. On Android the headers are persisted encrypted
++   * (Android Keystore) so background downloads and media session playback
++   * work before JavaScript starts.
++   * @param origin Origin of the server the headers belong to, e.g. https://music.example.com
 +   * @param headers Header name to value map
 +   */
-+  setRequestHeaders(headers: Record<string, string>): void
++  setRequestHeaders(origin: string, headers: Record<string, string>): void
  }

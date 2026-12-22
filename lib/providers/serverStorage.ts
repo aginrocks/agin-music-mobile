@@ -68,7 +68,32 @@ export async function loadStoredServer(): Promise<Server> {
     return server;
 }
 
-export async function persistServer(server: Server): Promise<void> {
+/**
+ * All writes go through one promise chain so they never interleave. Otherwise a persist that is
+ * still in flight could finish after a logout's clear and write the secrets back.
+ */
+let storageQueue: Promise<void> = Promise.resolve();
+
+/** Incremented by every clear; persists scheduled before a clear are dropped. */
+let clearGeneration = 0;
+
+function enqueue(operation: () => Promise<void>): Promise<void> {
+    const run = storageQueue.then(operation);
+    // Keep the chain alive after a failure; the caller still receives the rejection.
+    storageQueue = run.catch(() => undefined);
+    return run;
+}
+
+/** Persists the server: secrets to SecureStore, everything else to AsyncStorage. */
+export function persistServer(server: Server): Promise<void> {
+    const generation = clearGeneration;
+    return enqueue(async () => {
+        if (generation !== clearGeneration) return;
+        await writeServer(server);
+    });
+}
+
+async function writeServer(server: Server): Promise<void> {
     if (server.auth.password) {
         await SecureStore.setItemAsync(SECURE_STORE_PASSWORD_KEY, server.auth.password);
     }
@@ -85,9 +110,15 @@ export async function persistServer(server: Server): Promise<void> {
     await AsyncStorage.setItem(ASYNC_STORAGE_SERVER_KEY, JSON.stringify(serverObject));
 }
 
-/** Removes the persisted server, including all secrets. */
-export async function clearStoredServer(): Promise<void> {
-    await SecureStore.deleteItemAsync(SECURE_STORE_PASSWORD_KEY);
-    await SecureStore.deleteItemAsync(SECURE_STORE_CUSTOM_HEADERS_KEY);
-    await AsyncStorage.removeItem(ASYNC_STORAGE_SERVER_KEY);
+/**
+ * Removes the persisted server, including all secrets. Runs after any write already in flight and
+ * cancels writes that were scheduled but have not started.
+ */
+export function clearStoredServer(): Promise<void> {
+    clearGeneration += 1;
+    return enqueue(async () => {
+        await SecureStore.deleteItemAsync(SECURE_STORE_PASSWORD_KEY);
+        await SecureStore.deleteItemAsync(SECURE_STORE_CUSTOM_HEADERS_KEY);
+        await AsyncStorage.removeItem(ASYNC_STORAGE_SERVER_KEY);
+    });
 }
