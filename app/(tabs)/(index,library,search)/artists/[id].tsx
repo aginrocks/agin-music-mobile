@@ -148,11 +148,11 @@ export default function Artist() {
         return (
             <View style={styles.header}>
                 <PlaylistBackground
-                    source={{ uri: cover.generateUrl(data.coverArt ?? '') }}
+                    source={cover.generateSource(data.coverArt ?? '')}
                     cacheKey={`${data.coverArt}-full`}
                 />
                 <Cover
-                    source={{ uri: cover.generateUrl(data.coverArt ?? '') }}
+                    source={cover.generateSource(data.coverArt ?? '')}
                     cacheKey={`${data.coverArt}-full`}
                     size={200}
                     radius={100}

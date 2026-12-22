@@ -2,6 +2,7 @@ import Container from '@lib/components/Container';
 import Header from '@lib/components/Header';
 import Setting, { SettingSelectOption } from '@lib/components/Setting';
 import SettingsSection from '@lib/components/SettingsSection';
+import { CustomHeadersSettings } from '@lib/components/CustomHeadersSettings';
 import Title from '@lib/components/Title';
 import { useCache, useColors, useMemoryCache, useTabsHeight } from '@lib/hooks';
 import { IconCircleCheck, IconDoor, IconFileMusic, IconLayoutGrid, IconVolume, IconWifi } from '@tabler/icons-react-native';
@@ -324,6 +325,8 @@ export default function Settings() {
                         label='Automatically Focus Search Bar'
                         description='Focus the search bar automatically'
                     />
+                    <SettingsSection label='Connection' />
+                    <CustomHeadersSettings />
                     <SettingsSection label='Developer Options' />
                     <Setting
                         id='developer.copyId'

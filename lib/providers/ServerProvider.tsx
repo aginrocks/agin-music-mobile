@@ -1,43 +1,20 @@
-import axios from 'axios';
 import { createContext, useCallback, useEffect, useState } from 'react';
-import { fixUrl, generateSubsonicToken } from '@lib/util';
+import { createServerHttpClient, describeRequestError, fixUrl, generateSubsonicToken, HttpHeaders, originOf, sanitizeHeaders } from '@lib/util';
 import { BaseResponse, DiscoverServerResult, OpenSubsonicExtensions } from '@lib/types';
 import config from '../constants/config';
-import * as SecureStore from 'expo-secure-store';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { TrackPlayer } from 'react-native-nitro-player';
+import { clearStoredServer, initialServer, loadStoredServer, persistServer, Server, ServerAuth } from './serverStorage';
 
-export type Server = {
-    url: string;
-    authMethod: '' | 'openid' | 'apiKey' | 'saltedPassword' | 'password';
-    auth: {
-        username?: string;
-        password?: string;
-        apiKey?: string;
-    };
-    version: string;
-    extensions: OpenSubsonicExtensions[];
-};
-
-export type ServerAuth = {
-    salt?: string;
-    hash?: string;
-}
-
-export const initialServer: Server = {
-    url: '',
-    authMethod: '',
-    auth: {
-
-    },
-    version: '',
-    extensions: [],
-}
+export type { Server, ServerAuth } from './serverStorage';
+export { initialServer, loadStoredServer } from './serverStorage';
 
 export type ServerContextType = {
     server: Server;
     serverAuth: ServerAuth;
-    discoverServer: (url: string) => Promise<DiscoverServerResult> | void;
-    saveAndTestPasswordCredentials: (username: string, password: string, serverOverride?: string, authMethodOverride?: Server['authMethod']) => Promise<boolean>;
+    discoverServer: (url: string, customHeaders?: HttpHeaders) => Promise<DiscoverServerResult> | void;
+    saveAndTestPasswordCredentials: (username: string, password: string, serverOverride?: string, authMethodOverride?: Server['authMethod'], customHeadersOverride?: HttpHeaders) => Promise<boolean>;
+    /** Replaces the custom headers of the current server. */
+    setCustomHeaders: (customHeaders: HttpHeaders) => void;
     isLoading: boolean;
     logOut: () => Promise<void>;
 }
@@ -47,11 +24,25 @@ const initialServerContext: ServerContextType = {
     serverAuth: {},
     discoverServer: () => { },
     saveAndTestPasswordCredentials: async () => { return false; },
+    setCustomHeaders: () => { },
     isLoading: true,
     logOut: async () => { },
 }
 
 export const ServerContext = createContext<ServerContextType>(initialServerContext);
+
+/**
+ * Pushes headers to the native player. Called synchronously wherever headers change (instead of in an
+ * effect) so they are in place before any child effect starts streaming or downloading.
+ */
+function applyPlayerHeaders(serverUrl: string, headers: HttpHeaders): void {
+    try {
+        // Native code only attaches the headers to requests for this origin.
+        TrackPlayer.setRequestHeaders(originOf(serverUrl) ?? '', headers);
+    } catch (error) {
+        console.error('Failed to apply custom headers to the player:', describeRequestError(error));
+    }
+}
 
 export default function ServerProvider({ children }: { children?: React.ReactNode }) {
     const [server, setServer] = useState<Server>(initialServer);
@@ -62,16 +53,9 @@ export default function ServerProvider({ children }: { children?: React.ReactNod
         if (server.url == '') return;
         (async () => {
             try {
-                if (server?.auth?.password) {
-                    await SecureStore.setItemAsync('password', server.auth.password);
-                }
-
-                const { auth, ...rest } = server || {};
-                const serverObject = { ...rest, auth: { ...auth, password: undefined, apiKey: undefined } };
-
-                await AsyncStorage.setItem('server', JSON.stringify(serverObject));
+                await persistServer(server);
             } catch (error) {
-                console.error('Error saving server data:', error);
+                console.error('Error saving server data:', describeRequestError(error));
             }
         })();
     }, [server]);
@@ -79,24 +63,14 @@ export default function ServerProvider({ children }: { children?: React.ReactNod
     useEffect(() => {
         (async () => {
             try {
-                let updatedServer = { ...initialServer };
-
-                const serverStored = await AsyncStorage.getItem('server');
-                if (serverStored) {
-                    const serverInfo = JSON.parse(serverStored);
-                    updatedServer = { ...updatedServer, ...serverInfo };
-                }
-
-                const storedPassword = await SecureStore.getItemAsync('password');
-                if (storedPassword) {
-                    updatedServer.auth = { ...updatedServer.auth, password: storedPassword };
-                }
-
-                setServer(updatedServer);
-
+                const stored = await loadStoredServer();
+                applyPlayerHeaders(stored.url, stored.customHeaders);
+                setServer(stored);
                 setIsLoading(false);
             } catch (error) {
-                console.error('Error loading server data:', error);
+                console.error('Error loading server data:', describeRequestError(error));
+                // Don't block providers waiting on the stored server; fall back to the logged-out state.
+                setIsLoading(false);
             }
         })();
     }, []);
@@ -110,13 +84,14 @@ export default function ServerProvider({ children }: { children?: React.ReactNod
         })();
     }, [server.auth.password, server.authMethod]);
 
-    const discoverServer = useCallback(async (url: string): Promise<DiscoverServerResult> => {
+    const discoverServer = useCallback(async (url: string, customHeaders?: HttpHeaders): Promise<DiscoverServerResult> => {
         let correctUrl = '';
         let authMethod: Server['authMethod'] = '';
+        const headers = sanitizeHeaders(customHeaders ?? {});
         try {
             correctUrl = fixUrl(url);
 
-            const rawRes = await axios.get(`${correctUrl}/rest/getOpenSubsonicExtensions`, {
+            const rawRes = await createServerHttpClient(headers).get(`${correctUrl}/rest/getOpenSubsonicExtensions`, {
                 params: {
                     c: `${config.clientName}/${config.clientVersion}`,
                     f: 'json',
@@ -161,9 +136,11 @@ export default function ServerProvider({ children }: { children?: React.ReactNod
                 authMethod,
                 auth: {
 
-                }
+                },
+                customHeaders: headers,
             }
 
+            applyPlayerHeaders(correctUrl, headers);
             setServer(serverData);
 
             return {
@@ -172,7 +149,7 @@ export default function ServerProvider({ children }: { children?: React.ReactNod
                 url: correctUrl,
             }
         } catch (error) {
-            console.error(error);
+            console.error('Server discovery failed:', describeRequestError(error));
             return {
                 success: false,
                 error: 'ERR_SERVER_UNREACHABLE',
@@ -181,14 +158,15 @@ export default function ServerProvider({ children }: { children?: React.ReactNod
         }
     }, []);
 
-    const saveAndTestPasswordCredentials = useCallback(async (username: string, password: string, serverOverride?: string, authMethodOverride?: Server['authMethod']) => {
+    const saveAndTestPasswordCredentials = useCallback(async (username: string, password: string, serverOverride?: string, authMethodOverride?: Server['authMethod'], customHeadersOverride?: HttpHeaders) => {
         // TODO: Add error handling
         const url = serverOverride ? serverOverride : server.url;
         const authMethod = authMethodOverride ?? server.authMethod;
+        const client = createServerHttpClient(customHeadersOverride ? sanitizeHeaders(customHeadersOverride) : server.customHeaders);
 
         if (authMethod === 'password') {
             try {
-                const rawRes = await axios.get(`${url}/rest/ping`, {
+                const rawRes = await client.get(`${url}/rest/ping`, {
                     params: {
                         c: `${config.clientName}/${config.clientVersion}`,
                         f: 'json',
@@ -210,7 +188,7 @@ export default function ServerProvider({ children }: { children?: React.ReactNod
         const { salt, hash } = await generateSubsonicToken(password);
 
         try {
-            const rawRes = await axios.get(`${url}/rest/ping`, {
+            const rawRes = await client.get(`${url}/rest/ping`, {
                 params: {
                     c: `${config.clientName}/${config.clientVersion}`,
                     f: 'json',
@@ -228,17 +206,23 @@ export default function ServerProvider({ children }: { children?: React.ReactNod
             return false;
         }
         return true;
+    }, [server.url, server.authMethod, server.customHeaders]);
+
+    const setCustomHeaders = useCallback((customHeaders: HttpHeaders) => {
+        const headers = sanitizeHeaders(customHeaders);
+        applyPlayerHeaders(server.url, headers);
+        setServer(s => ({ ...s, customHeaders: headers }));
     }, [server.url]);
 
     const logOut = useCallback(async () => {
+        applyPlayerHeaders('', {});
         setServer(initialServer);
         setServerAuth({});
-        await SecureStore.deleteItemAsync('password');
-        await AsyncStorage.removeItem('server');
+        await clearStoredServer();
     }, []);
 
     return (
-        <ServerContext.Provider value={{ server, serverAuth, discoverServer, saveAndTestPasswordCredentials, isLoading, logOut }}>
+        <ServerContext.Provider value={{ server, serverAuth, discoverServer, saveAndTestPasswordCredentials, setCustomHeaders, isLoading, logOut }}>
             {children}
         </ServerContext.Provider>
     )

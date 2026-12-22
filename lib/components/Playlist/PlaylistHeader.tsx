@@ -62,11 +62,11 @@ export function PlaylistHeader({ playlist, album, onTitlePress }: PlaylistHeader
     return (
         <View style={styles.container}>
             <PlaylistBackground
-                source={{ uri: cover.generateUrl(art) }}
+                source={cover.generateSource(art)}
                 cacheKey={`${art}-full`}
             />
             <Cover
-                source={{ uri: cover.generateUrl(art) }}
+                source={cover.generateSource(art)}
                 cacheKey={`${art}-full`}
                 size={250}
             />

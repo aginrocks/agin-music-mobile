@@ -113,7 +113,7 @@ export default function QueueProvider({ children }: { children?: React.ReactNode
     const cache = useCache();
     const api = useApi();
     const params = useSubsonicParams();
-    const { server } = useServer();
+    const { server, serverAuth, isLoading: isServerLoading } = useServer();
     const cover = useCoverBuilder();
     const helpers = useApiHelpers();
     const maxBitRate = useSetting('streaming.maxBitRate') as string | undefined;
@@ -249,7 +249,15 @@ export default function QueueProvider({ children }: { children?: React.ReactNode
         }
     }, [queue, activeIndex, source, repeatMode, persistQueue]);
 
+    // Stream URLs embed the auth token, which ServerProvider derives asynchronously after loading.
+    const isAuthReady = server.authMethod === 'password' || !!serverAuth.hash;
+    const restoreAttemptedRef = useRef(false);
     useEffect(() => {
+        // Wait for the stored server (custom headers applied to the player) and the auth token, so the
+        // restored tracks get valid URLs and their first requests carry the headers.
+        if (isServerLoading || !isAuthReady || restoreAttemptedRef.current) return;
+        restoreAttemptedRef.current = true;
+
         const restoreQueue = async () => {
             try {
                 const persistSetting = await AsyncStorage.getItem('settings.app.persistQueue');
@@ -286,7 +294,7 @@ export default function QueueProvider({ children }: { children?: React.ReactNode
                 restoreQueue();
             }
         });
-    }, []);
+    }, [isServerLoading, isAuthReady]);
 
     const { track: changedTrack } = useOnChangeTrack();
 

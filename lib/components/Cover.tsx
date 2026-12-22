@@ -16,7 +16,7 @@ export type CoverProps = {
 export default React.memo(function Cover({ source, size, radius, withShadow = true, cacheKey, icon: Icon }: CoverProps) {
     const colors = useColors();
 
-    const imageSource = useMemo(() => ({ ...source, cacheKey }), [source?.uri, cacheKey]);
+    const imageSource = useMemo(() => ({ ...source, cacheKey }), [source?.uri, source?.headers, cacheKey]);
 
     const styles = useMemo(() => StyleSheet.create({
         container: {

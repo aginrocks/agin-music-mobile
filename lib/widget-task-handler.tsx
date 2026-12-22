@@ -4,10 +4,8 @@ import { Pinned } from './widgets/Pinned';
 import * as SQLite from 'expo-sqlite';
 import { Pin } from './providers/PinsProvider';
 import { Appearance } from 'react-native';
-import { generateSubsonicToken } from './util';
-import { initialServer, Server } from './providers/ServerProvider';
-import * as SecureStore from 'expo-secure-store';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { describeRequestError, generateSubsonicToken, hasHeaders, HttpHeaders } from './util';
+import { loadStoredServer, Server } from './providers/serverStorage';
 import qs from 'qs';
 import config from './constants/config';
 
@@ -17,21 +15,38 @@ const nameToWidget = {
 };
 
 async function getServer() {
-    let server = { ...initialServer };
-
-    const serverStored = await AsyncStorage.getItem('server');
-    if (serverStored) {
-        const serverInfo = JSON.parse(serverStored);
-        server = { ...server, ...serverInfo };
-    }
-
-    const storedPassword = await SecureStore.getItemAsync('password');
-    if (storedPassword) {
-        server.auth = { ...server.auth, password: storedPassword };
-    }
-
+    const server = await loadStoredServer();
     const { salt, hash } = await generateSubsonicToken(server.auth.password ?? '');
     return { server, salt, hash };
+}
+
+function blobToDataUri(blob: Blob): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+            if (typeof reader.result === 'string') resolve(reader.result);
+            else reject(new Error('Unexpected FileReader result'));
+        };
+        reader.onerror = () => reject(reader.error ?? new Error('Failed to read image'));
+        reader.readAsDataURL(blob);
+    });
+}
+
+/**
+ * The widget renderer loads remote images natively without custom headers, so when the server
+ * requires them the image is fetched here and inlined as a data URI.
+ */
+async function resolveCoverImage(url: string, customHeaders: HttpHeaders): Promise<string> {
+    if (!hasHeaders(customHeaders)) return url;
+    try {
+        const res = await fetch(url, { headers: customHeaders });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const dataUri = await blobToDataUri(await res.blob());
+        return dataUri.startsWith('data:image') ? dataUri : url;
+    } catch (error) {
+        console.error('Failed to load widget cover art:', describeRequestError(error));
+        return url;
+    }
 }
 
 type BuildUrlOptions = {
@@ -63,10 +78,10 @@ export async function renderPinned(pins?: Pin[]) {
     }
     const { server, salt, hash } = await getServer();
 
-    const preparedPins = pins.map(pin => ({
+    const preparedPins = await Promise.all(pins.map(async pin => ({
         ...pin,
-        coverArt: buildUrl(pin.id, { server, salt, hash, size: 256 }),
-    }));
+        coverArt: await resolveCoverImage(buildUrl(pin.id, { server, salt, hash, size: 256 }), server.customHeaders),
+    })));
 
     return (
         <Pinned pins={preparedPins} colorScheme={colorScheme} />

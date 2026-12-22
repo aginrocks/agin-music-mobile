@@ -50,7 +50,7 @@ export default function SmallNowPlaying() {
         <View style={styles.container}>
             <TouchableOpacity style={styles.left} activeOpacity={.8} onPress={() => changeTab('main')}>
                 <View style={styles.left}>
-                    <Cover source={{ uri: cover.generateUrl(nowPlaying.coverArt ?? '') }} cacheKey={nowPlaying.coverArt ? `${nowPlaying.coverArt}-full` : 'empty-full'} size={70} radius={12} />
+                    <Cover source={cover.generateSource(nowPlaying.coverArt ?? '')} cacheKey={nowPlaying.coverArt ? `${nowPlaying.coverArt}-full` : 'empty-full'} size={70} radius={12} />
                     <View style={styles.text}>
                         <Title size={16} fontFamily="Poppins-Medium" numberOfLines={1}>{nowPlaying.title}</Title>
                         <Title size={14} color={colors.text[1]} fontFamily="Poppins-Regular" numberOfLines={1} style={{ marginRight: 5 }}>{nowPlaying.artist}</Title>

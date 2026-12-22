@@ -1,6 +1,6 @@
 import { StyleSheet, View, ViewProps } from 'react-native';
 import { MediaLibItemProps, TMediaLibItem } from './Item';
-import { useColors } from '@lib/hooks';
+import { useColors, useCoverBuilder } from '@lib/hooks';
 import { useContext, useMemo } from 'react';
 import Title from '../Title';
 import Cover from '../Cover';
@@ -12,6 +12,7 @@ export default function ListItem({ title, subtitle, coverUri, coverCacheKey, rig
     const withSeparators = useContext(LibSeparators);
 
     const colors = useColors();
+    const { withHeaders } = useCoverBuilder();
     const styles = useMemo(() => StyleSheet.create({
         item: {
             flexDirection: 'row',
@@ -56,7 +57,7 @@ export default function ListItem({ title, subtitle, coverUri, coverCacheKey, rig
                 {isAlbumEntry ? <View style={styles.albumNumberContainer}>
                     <Title size={18} color={colors.text[1]}>{trackNumber}</Title>
                 </View> : <Cover
-                    source={{ uri: coverUri }}
+                    source={withHeaders({ uri: coverUri })}
                     cacheKey={coverCacheKey}
                     size={size == 'small' ? 40 : size == 'medium' ? 50 : 60}
                     radius={type == 'artist' ? 999999 : (size == 'small' || size == 'medium') ? 6 : 8}

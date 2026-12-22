@@ -64,7 +64,7 @@ function QueueItem({ item, getIndex, drag, isActive }: RenderItemParams<Child>) 
             <Animated.View style={[styles.item, animatedStyle, isActive && styles.activeItem]}>
                 <View style={styles.left}>
                     <Cover
-                        source={{ uri: cover.generateUrl(item.coverArt ?? '', { size: 128 }) }}
+                        source={cover.generateSource(item.coverArt ?? '', { size: 128 })}
                         cacheKey={item.coverArt ? `${item.coverArt}-128x128` : 'empty-128x128'}
                         size={50}
                         radius={6}

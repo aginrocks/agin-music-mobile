@@ -36,7 +36,7 @@ function DragItem({ item, drag, isActive, getIndex, cover, colors, styles, remov
                 <IconMenu size={20} color={colors.text[1]} />
             </TouchableOpacity>
             <Cover
-                source={{ uri: cover.generateUrl(item.coverArt ?? '', { size: 128 }) }}
+                source={cover.generateSource(item.coverArt ?? '', { size: 128 })}
                 cacheKey={item.coverArt ? `${item.coverArt}-128x128` : 'empty-128x128'}
                 size={44}
                 radius={6}
@@ -121,7 +121,7 @@ export default function EditPlaylist() {
         showToast({
             title: 'Added',
             subtitle: song.title,
-            cover: { uri: cover.generateUrl(song.coverArt ?? '', { size: 128 }), cacheKey: `${song.coverArt}-128x128` },
+            cover: { ...cover.generateSource(song.coverArt ?? '', { size: 128 }), cacheKey: `${song.coverArt}-128x128` },
         });
     }, [cover]);
 
@@ -279,7 +279,7 @@ export default function EditPlaylist() {
                 activeOpacity={alreadyAdded ? 1 : 0.6}
             >
                 <Cover
-                    source={{ uri: cover.generateUrl(item.coverArt ?? '', { size: 128 }) }}
+                    source={cover.generateSource(item.coverArt ?? '', { size: 128 })}
                     cacheKey={item.coverArt ? `${item.coverArt}-128x128` : 'empty-128x128'}
                     size={44}
                     radius={6}
@@ -316,7 +316,7 @@ export default function EditPlaylist() {
                     <>
                         <View style={styles.nameSection}>
                             <Cover
-                                source={{ uri: cover.generateUrl(data?.coverArt ?? '') }}
+                                source={cover.generateSource(data?.coverArt ?? '')}
                                 cacheKey={data?.coverArt ? `${data.coverArt}-full` : 'empty-full'}
                                 size={80}
                                 radius={10}

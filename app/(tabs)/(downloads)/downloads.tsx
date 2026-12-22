@@ -87,7 +87,7 @@ const ActiveDownloadItem = React.memo(function ActiveDownloadItem({
     return (
         <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 8, gap: 12 }}>
             <Cover
-                source={coverArt ? { uri: cover.generateUrl(coverArt, { size: 128 }) } : undefined}
+                source={coverArt ? cover.generateSource(coverArt, { size: 128 }) : undefined}
                 cacheKey={coverArt ? `${coverArt}-128x128` : undefined}
                 size={44}
                 radius={6}
@@ -147,9 +147,9 @@ const CompletedDownloadItem = React.memo(function CompletedDownloadItem({
     const coverSource = localArtworkPath
         ? { uri: `file://${localArtworkPath}` }
         : coverArtId
-            ? { uri: cover.generateUrl(coverArtId, { size: 128 }) }
+            ? cover.generateSource(coverArtId, { size: 128 })
             : track.artwork
-                ? { uri: typeof track.artwork === 'string' ? track.artwork : undefined }
+                ? cover.withHeaders({ uri: typeof track.artwork === 'string' ? track.artwork : undefined })
                 : undefined;
     const cacheKey = localArtworkPath
         ? `local-${trackId}`
